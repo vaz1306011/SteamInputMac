@@ -11,6 +11,7 @@
 //
 // 設 STEAMINPUTMAC_TRACE=1 可把遊戲對 IOHID 的呼叫記到 ~/Library/Logs/SteamInputMac.log。
 #import <Foundation/Foundation.h>
+#include <stdatomic.h>
 #import <IOKit/hid/IOHIDLib.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
@@ -269,9 +270,108 @@ static void fix_IOHIDManagerRegisterDeviceMatchingCallback(IOHIDManagerRef manag
     IOHIDManagerRegisterDeviceMatchingCallback(manager, filteredDeviceMatching, original);
 }
 
+// MARK: - 追蹤遊戲怎麼讀輸入（只在追蹤模式記錄，同一裝置同一函式只記一次）
+
+enum { kTraceOpen, kTraceInputReport, kTraceInputValue, kTraceGetValue, kTraceSchedule, kTraceKindCount };
+
+// GetValue 等可能每幀對每個 element 呼叫：用不 retain 的 CFSet 存裝置指標，不配置物件
+static CFMutableSetRef tracedDevices[kTraceKindCount];
+static os_unfair_lock tracedDevicesLock = OS_UNFAIR_LOCK_INIT;
+
+static BOOL traceOnce(int kind, IOHIDDeviceRef device) {
+    if (!traceEnabled || isSteamClient || !device) return NO;
+    os_unfair_lock_lock(&tracedDevicesLock);
+    if (!tracedDevices[kind]) tracedDevices[kind] = CFSetCreateMutable(NULL, 0, NULL);
+    BOOL first = !CFSetContainsValue(tracedDevices[kind], device);
+    if (first) CFSetAddValue(tracedDevices[kind], device);
+    os_unfair_lock_unlock(&tracedDevicesLock);
+    return first;
+}
+
+static IOReturn fix_IOHIDDeviceOpen(IOHIDDeviceRef device, IOOptionBits options) {
+    IOReturn result = IOHIDDeviceOpen(device, options);
+    if (traceOnce(kTraceOpen, device)) fixLog(@"DeviceOpen %@ options=%u → 0x%x", describeDevice(device), options, result);
+    return result;
+}
+
+typedef struct { IOHIDReportCallback callback; void *context; IOHIDDeviceRef device; } ReportCallback;
+
+static void tracedInputReport(void *context, IOReturn result, void *sender, IOHIDReportType type,
+                              uint32_t reportID, uint8_t *report, CFIndex length) {
+    ReportCallback *original = context;
+    static _Atomic int count;
+    if (count < 20 && isSteamVirtualGamepad(original->device) && atomic_fetch_add(&count, 1) < 20) {
+        fixLog(@"InputReport 虛擬手柄 id=%u len=%ld %@", reportID, (long)length, hexString(report, length));
+    }
+    original->callback(original->context, result, sender, type, reportID, report, length);
+}
+
+static void fix_IOHIDDeviceRegisterInputReportCallback(IOHIDDeviceRef device, uint8_t *report, CFIndex length,
+                                                       IOHIDReportCallback callback, void *context) {
+    if (traceOnce(kTraceInputReport, device)) {
+        fixLog(@"RegisterInputReportCallback %@ buffer=%ld", describeDevice(device), (long)length);
+        if (callback && isSteamVirtualGamepad(device)) {
+            ReportCallback *original = malloc(sizeof(ReportCallback));
+            *original = (ReportCallback){ callback, context, device };
+            IOHIDDeviceRegisterInputReportCallback(device, report, length, tracedInputReport, original);
+            return;
+        }
+    }
+    IOHIDDeviceRegisterInputReportCallback(device, report, length, callback, context);
+}
+
+static void fix_IOHIDDeviceRegisterInputValueCallback(IOHIDDeviceRef device, IOHIDValueCallback callback, void *context) {
+    if (traceOnce(kTraceInputValue, device)) fixLog(@"RegisterInputValueCallback %@", describeDevice(device));
+    IOHIDDeviceRegisterInputValueCallback(device, callback, context);
+}
+
+static IOReturn fix_IOHIDDeviceGetValue(IOHIDDeviceRef device, IOHIDElementRef element, IOHIDValueRef *value) {
+    IOReturn result = IOHIDDeviceGetValue(device, element, value);
+    if (traceOnce(kTraceGetValue, device)) fixLog(@"GetValue %@ → 0x%x", describeDevice(device), result);
+    return result;
+}
+
+static void fix_IOHIDDeviceScheduleWithRunLoop(IOHIDDeviceRef device, CFRunLoopRef runLoop, CFStringRef mode) {
+    if (traceOnce(kTraceSchedule, device)) {
+        fixLog(@"ScheduleWithRunLoop %@ %@ main=%d", describeDevice(device), mode, runLoop == CFRunLoopGetMain());
+    }
+    IOHIDDeviceScheduleWithRunLoop(device, runLoop, mode);
+}
+
+static IOReturn fix_IOHIDManagerOpen(IOHIDManagerRef manager, IOOptionBits options) {
+    IOReturn result = IOHIDManagerOpen(manager, options);
+    if (traceEnabled && !isSteamClient) fixLog(@"ManagerOpen options=%u → 0x%x", options, result);
+    return result;
+}
+
+static void fix_IOHIDManagerRegisterInputValueCallback(IOHIDManagerRef manager, IOHIDValueCallback callback, void *context) {
+    if (traceEnabled && !isSteamClient) fixLog(@"ManagerRegisterInputValueCallback");
+    IOHIDManagerRegisterInputValueCallback(manager, callback, context);
+}
+
+static void fix_IOHIDManagerRegisterInputReportCallback(IOHIDManagerRef manager, IOHIDReportCallback callback, void *context) {
+    if (traceEnabled && !isSteamClient) fixLog(@"ManagerRegisterInputReportCallback");
+    IOHIDManagerRegisterInputReportCallback(manager, callback, context);
+}
+
+static CFSetRef fix_IOHIDManagerCopyDevices(IOHIDManagerRef manager) {
+    CFSetRef devices = IOHIDManagerCopyDevices(manager);
+    if (traceEnabled && !isSteamClient) fixLog(@"ManagerCopyDevices → %ld 個", devices ? (long)CFSetGetCount(devices) : -1L);
+    return devices;
+}
+
 typedef struct { const void *replacement; const void *original; } Interpose;
 __attribute__((used, section("__DATA,__interpose")))
 static const Interpose interposers[] = {
+    { (const void *)fix_IOHIDManagerOpen, (const void *)IOHIDManagerOpen },
+    { (const void *)fix_IOHIDManagerRegisterInputValueCallback, (const void *)IOHIDManagerRegisterInputValueCallback },
+    { (const void *)fix_IOHIDManagerRegisterInputReportCallback, (const void *)IOHIDManagerRegisterInputReportCallback },
+    { (const void *)fix_IOHIDManagerCopyDevices, (const void *)IOHIDManagerCopyDevices },
+    { (const void *)fix_IOHIDDeviceOpen, (const void *)IOHIDDeviceOpen },
+    { (const void *)fix_IOHIDDeviceRegisterInputReportCallback, (const void *)IOHIDDeviceRegisterInputReportCallback },
+    { (const void *)fix_IOHIDDeviceRegisterInputValueCallback, (const void *)IOHIDDeviceRegisterInputValueCallback },
+    { (const void *)fix_IOHIDDeviceGetValue, (const void *)IOHIDDeviceGetValue },
+    { (const void *)fix_IOHIDDeviceScheduleWithRunLoop, (const void *)IOHIDDeviceScheduleWithRunLoop },
     { (const void *)fix_IOHIDDeviceGetProperty, (const void *)IOHIDDeviceGetProperty },
     { (const void *)fix_IOHIDDeviceCopyMatchingElements, (const void *)IOHIDDeviceCopyMatchingElements },
     { (const void *)fix_IOHIDManagerSetDeviceMatchingMultiple, (const void *)IOHIDManagerSetDeviceMatchingMultiple },
