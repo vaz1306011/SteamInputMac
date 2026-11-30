@@ -81,10 +81,14 @@ dylib 直接對 Steam Controller 送震動（output report `0x80`，協定參考
 
 ### 對應到 F 鍵的按鍵沒反應
 
-Steam Input 把按鍵對應成鍵盤時，Steam 用戶端用 `CGEventPost` 送出按鍵，事件會先經過系統快速鍵：
+Steam Input 把按鍵對應成鍵盤時，按鍵事件會先經過系統快速鍵：
 F11 預設是「顯示桌面」，按下去畫面跑掉、遊戲收不到；自訂在 F 鍵上的快速鍵也一樣。
-dylib 在 Steam 用戶端裡把 F1–F20 改用 `CGEventPostToPid` 直接送給最前面的 App（Steam 自己在前面時照舊），
-並補上實體鍵盤 F 鍵會帶的 fn 旗標；放開時送給按下時的同一個 App，避免按鍵卡住。
+藍牙 Steam 控制器的按鍵是從手柄自己的 HID 鍵盤介面送出，系統看起來跟實體鍵盤一樣，攔 `CGEventPost` 沒用。
+dylib 在 Steam 用戶端裡裝主動式 event tap（HID 層，在系統快速鍵之前），前景是 Steam 開的遊戲
+（環境變數有 `SteamGameId`，Wine 遊戲也有）時，把 F1–F20 攔下來改用 `CGEventPostToPid` 直接送給遊戲，
+並補上 fn 旗標；放開時送給按下時的同一個 App，避免按鍵卡住。
+分不出按鍵來自手柄還是實體鍵盤，所以遊戲在前景時實體鍵盤的 F 鍵也會直接送給遊戲；其他 App 在前景時照舊。
+需要 Steam 有「輔助使用」權限，沒有時 tap 建不起來，F 鍵照原本方式送出。
 
 ### 怎麼讓所有遊戲自動套用
 
