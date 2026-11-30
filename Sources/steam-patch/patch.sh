@@ -1,7 +1,8 @@
 #!/bin/bash
 # 安裝／解除安裝 SteamInputMac，讓 Steam 開的所有遊戲自動套用 SteamInputMac。
 #   patch.sh install    安裝修正檔並修補 Steam.app（第一次會完整備份原版；已安裝則更新）
-#   patch.sh uninstall  從備份還原 Steam.app，並移除所有安裝的檔案
+#   patch.sh uninstall  從備份還原 Steam.app，並移除安裝的檔案
+#                       （其他工具如 NotProton 改過 Steam.app 時只換回 Valve 啟動器並保留備份）
 #   patch.sh status     查看狀態
 # 這個腳本旁邊要有 steam_osx（wrapper）、libSteamInputMac.dylib、launch.sh。
 # STEAM_APP 可指定要修補的 Steam.app（預設 /Applications/Steam.app）。
@@ -67,8 +68,14 @@ check_writable() {
 resign() {
     # 內容變了，Valve 的簽章失效；改用 ad-hoc 簽章（不含 hardened runtime）。
     # Valve 啟動器的簽章綁定原 bundle，也要重簽，否則整個 bundle 驗證不過。
-    codesign -f -s - "$MACOS/steam_osx.valve" 2>/dev/null
-    codesign -f -s - "$STEAM_APP" 2>/dev/null
+    local target error
+    for target in "$MACOS/steam_osx.valve" "$STEAM_APP"; do
+        if ! error="$(codesign -f -s - "$target" 2>&1)"; then
+            echo "重新簽章 $target 失敗：$error" >&2
+            echo "Steam.app 可能無法開啟，請按「解除安裝」還原，或重新安裝 Steam。" >&2
+            exit 5
+        fi
+    done
 }
 
 # 解除安裝時重簽整個 bundle；失敗（例如其他工具放了沒簽章的檔案）時只警告，仍把解除安裝做完
@@ -99,6 +106,9 @@ migrate_old_install
 migrate_shared_backup() {
     [[ "$BACKUP" != "$LEGACY_BACKUP" && ! -d "$BACKUP" && -d "$LEGACY_BACKUP" && -f "$MACOS/steam_osx.valve" ]] || return 0
     [[ -f "$DEFAULT_APP/Contents/MacOS/steam_osx.valve" ]] && return 0
+    # 預設位置被其他工具改過（ad-hoc）時，那份可能是它保留下來的備份，不能搬走
+    local info; info="$(codesign -dv "$DEFAULT_APP/Contents/MacOS/steam_osx" 2>&1 || true)"
+    [[ "$info" == *Signature=adhoc* ]] && return 0
     mv "$LEGACY_BACKUP" "$BACKUP"
 }
 migrate_shared_backup
