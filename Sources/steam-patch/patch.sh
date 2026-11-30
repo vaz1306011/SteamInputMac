@@ -17,6 +17,10 @@ MACOS="$STEAM_APP/Contents/MacOS"
 CLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx"
 
 is_patched() { [[ -f "$MACOS/steam_osx.valve" ]]; }
+# 啟動器不是 Valve 簽章（被重簽成 ad-hoc），代表 Steam.app 已被改過，這時舊備份是唯一的原版。
+# 先存輸出再比對：pipefail 下 grep -q 提早結束會讓 codesign 收到 SIGPIPE 而誤判。
+launcher_is_adhoc() { local info; info="$(codesign -dv "$MACOS/steam_osx" 2>&1 || true)"; [[ "$info" == *Signature=adhoc* ]]; }
+bundle_version() { plutil -extract CFBundleVersion raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
 
 # 安裝後有其他工具（例如 NotProton）往 Steam.app 注入 dylib：Info.plist 的 LSEnvironment 多了
 # DYLD_INSERT_LIBRARIES，或 MacOS 裡多了備份沒有的檔案。這時整包還原會把它們的修改一起洗掉。
@@ -28,7 +32,7 @@ modified_by_others() {
     [[ -n "$current" && "$current" != "$(plist_inserts "$BACKUP")" ]] && return 0
     local file
     for file in "$MACOS"/*; do
-        [[ "${file##*/}" == steam_osx.valve || -e "$BACKUP/Contents/MacOS/${file##*/}" ]] || return 0
+        [[ "${file##*/}" == steam_osx.valve || "${file##*/}" == *.tmp.* || -e "$BACKUP/Contents/MacOS/${file##*/}" ]] || return 0
     done
     return 1
 }
@@ -91,7 +95,7 @@ install)
         resign
         echo "Steam.app 已是修補狀態，已更新。"
     else
-        if [[ -d "$BACKUP" ]] && codesign -dv "$MACOS/steam_osx" 2>&1 | grep -q 'Signature=adhoc'; then
+        if [[ -d "$BACKUP" ]] && launcher_is_adhoc; then
             # 目前的 Steam.app 已不是 Valve 簽章（例如之前保留了 NotProton 的修改），沿用舊備份
             echo "沿用既有的原版 Steam.app 備份 $BACKUP"
         else
@@ -111,6 +115,7 @@ uninstall)
     if is_patched; then
         check_writable
         if modified_by_others; then
+            rm -f "$MACOS"/*.tmp.*
             # 只換回 Valve 啟動器，保留其他工具的修改；維持 ad-hoc 簽章（不含 hardened runtime），
             # 它們放在 LSEnvironment 的 DYLD_INSERT_LIBRARIES 才不會被清掉
             mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
@@ -118,6 +123,10 @@ uninstall)
             kept_backup=1
             echo "偵測到其他工具（例如 NotProton）修改過 Steam.app，已只換回 Valve 啟動器並保留這些修改。"
         elif [[ -d "$BACKUP" ]]; then
+            current_version="$(bundle_version "$STEAM_APP")" backup_version="$(bundle_version "$BACKUP")"
+            if [[ "$current_version" != "$backup_version" ]]; then
+                echo "注意：備份的 Steam.app 版本（$backup_version）與目前的（$current_version）不同，還原後 Steam 會自動更新。"
+            fi
             rm -rf "$STEAM_APP"
             ditto "$BACKUP" "$STEAM_APP"
             echo "已從備份還原原版 Steam.app（含 Valve 簽章）。"
@@ -129,6 +138,8 @@ uninstall)
         fi
     else
         echo "Steam.app 沒有被修補。"
+        # 之前保留下來的原版備份（Steam.app 仍是被改過的 ad-hoc 版本）不能刪
+        if [[ -d "$BACKUP" ]] && launcher_is_adhoc; then kept_backup=1; fi
     fi
     if (( kept_backup )); then
         # 備份是唯一能拿回 Valve 簽章原版的來源，留給使用者之後移除其他工具時用

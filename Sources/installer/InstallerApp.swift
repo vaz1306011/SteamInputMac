@@ -496,7 +496,8 @@ struct ContentView: View {
 
             Text("""
             讓 Steam Controller 在 Mac 的 Steam 遊戲裡可以操控：修正 Steam Input 的虛擬手柄，\
-            讓遊戲能辨識它。安裝會修補 Steam.app（自動備份原版，解除安裝即可還原），之後照常從 Steam 開遊戲。
+            讓遊戲能辨識它。安裝會修補 Steam.app（自動備份原版，解除安裝即可還原；\
+            若有其他工具如 NotProton 也改過 Steam.app，則保留它們的修改），之後照常從 Steam 開遊戲。
             """)
             .font(.system(size: 13, design: .monospaced))
             .foregroundStyle(.black)
