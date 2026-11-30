@@ -17,6 +17,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <os/lock.h>
+#import <sys/time.h>
 #import "rumble.h"
 
 void installSpawnInjection(void);
@@ -32,7 +33,14 @@ void fixLog(NSString *format, ...) {
     va_start(args, format);
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
-    fprintf(logFile, "[%s] %s\n", getprogname(), message.UTF8String);
+    // 時間戳：跟 Steam 自己的紀錄（~/Library/Application Support/Steam/logs）對時間用
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    struct tm local;
+    localtime_r(&now.tv_sec, &local);
+    char stamp[32];
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
+    fprintf(logFile, "%s.%03d [%s] %s\n", stamp, (int)(now.tv_usec / 1000), getprogname(), message.UTF8String);
     fflush(logFile);
 }
 
