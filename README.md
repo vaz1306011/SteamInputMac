@@ -99,6 +99,8 @@ dylib 在 Steam 用戶端裡裝主動式 event tap（HID 層，在系統快速�
   的 Steam 用戶端（`Steam.AppBundle/.../steam_osx`），並帶上 dylib；不會多出背景程序。
 - 可與 NotProton 並存：wrapper 是原生執行檔（shell 腳本在 NotProton 加上 `DYLD_INSERT_LIBRARIES` 後
   會被系統砍掉，Steam 打不開），並保留既有的 `DYLD_INSERT_LIBRARIES`。
+  NotProton 1.2.9 起會從 Steam 啟動的程序剝掉 Steam 用戶端自己帶的 insert（比對完整路徑），
+  所以加給遊戲的路徑寫成 `<目錄>/./libSteamInputMac.dylib`（同一個檔案，換個寫法）。
 - dylib 在 Steam 用戶端內只負責轉交：攔截 NSWorkspace 啟動遊戲，把 dylib 加進遊戲的
   `DYLD_INSERT_LIBRARIES`（與 Steam 內嵌介面並存）；不改 Steam 自己的 HID。
 - Steam 已在執行、或用戶端尚未下載時，wrapper 交回 Valve 啟動器處理。

@@ -12,6 +12,9 @@ void fixLog(NSString *format, ...);
 
 static const char *const kInsertKey = "DYLD_INSERT_LIBRARIES=";
 static char fixDylibPath[PATH_MAX];
+/// 加給遊戲的路徑：同一個檔案，但寫成 <目錄>/./<檔名>。NotProton 會從子程序剝掉 steam_osx 自己帶的
+/// insert（比對完整路徑字串），換個寫法才不會被一起剝掉。
+static char gameDylibPath[PATH_MAX];
 extern BOOL isSteamClient;
 
 static BOOL envHas(char *const envp[], const char *prefix) {
@@ -93,6 +96,19 @@ static char **envWithoutInserts(char *const envp[]) {
     return result;
 }
 
+/// 遊戲的 DYLD_INSERT_LIBRARIES 清單（: 分隔）換成帶 gameDylibPath 的版本：已有就不動，
+/// 有原本寫法的路徑（NotProton 會剝掉）就換成 gameDylibPath，都沒有就加在最後。
+static NSString *gameInsertList(NSString *existing) {
+    NSString *fix = @(gameDylibPath);
+    if (!existing.length) return fix;
+    NSMutableArray *libs = [[existing componentsSeparatedByString:@":"] mutableCopy];
+    if ([libs containsObject:fix]) return existing;
+    NSUInteger plain = [libs indexOfObject:@(fixDylibPath)];
+    if (plain != NSNotFound) libs[plain] = fix;
+    else [libs addObject:fix];
+    return [libs componentsJoinedByString:@":"];
+}
+
 /// 回傳加上 SteamInputMac 的新 envp（呼叫端負責 free），不需要時回傳 NULL。
 /// Steam 用戶端啟動系統程式時則拿掉 DYLD_INSERT_LIBRARIES（可能還留著其他工具的 dylib，例如 NotProton）。
 static char **envWithFix(const char *path, char *const envp[]) {
@@ -107,16 +123,13 @@ static char **envWithFix(const char *path, char *const envp[]) {
     for (size_t i = 0; i < count; i++) {
         if (strncmp(envp[i], kInsertKey, strlen(kInsertKey)) == 0) {
             found = YES;
-            if (listHas(envp[i] + strlen(kInsertKey), fixDylibPath)) {
-                result[i] = strdup(envp[i]);
-            } else {
-                asprintf(&result[i], "%s:%s", envp[i], fixDylibPath);
-            }
+            NSString *libs = gameInsertList(@(envp[i] + strlen(kInsertKey)));
+            asprintf(&result[i], "%s%s", kInsertKey, libs.UTF8String);
         } else {
             result[i] = strdup(envp[i]);
         }
     }
-    if (!found) asprintf(&result[count], "%s%s", kInsertKey, fixDylibPath);
+    if (!found) asprintf(&result[count], "%s%s", kInsertKey, gameDylibPath);
     fixLog(@"Steam 啟動遊戲：%s，已加入 SteamInputMac", path);
     return result;
 }
@@ -163,11 +176,11 @@ static const Interpose spawnInterposers[] = {
 /// 遊戲的環境變數補上 SteamInputMac；不是遊戲就回傳 nil。
 static NSDictionary *gameEnvWithFix(NSDictionary *env, NSURL *url) {
     if (!(env[@"SteamGameId"] || env[@"SteamAppId"]) || !fixAvailable()) return nil;
-    NSString *fix = @(fixDylibPath);
     NSString *existing = env[@"DYLD_INSERT_LIBRARIES"];
-    if ([[existing componentsSeparatedByString:@":"] containsObject:fix]) return nil;
+    NSString *libs = gameInsertList(existing);
+    if ([libs isEqualToString:existing]) return nil;
     NSMutableDictionary *newEnv = [env mutableCopy];
-    newEnv[@"DYLD_INSERT_LIBRARIES"] = existing.length ? [existing stringByAppendingFormat:@":%@", fix] : fix;
+    newEnv[@"DYLD_INSERT_LIBRARIES"] = libs;
     fixLog(@"Steam 啟動遊戲：%@，已加入 SteamInputMac", url.path);
     return newEnv;
 }
@@ -208,6 +221,12 @@ void installSpawnInjection(void) {
     Dl_info info;
     if (dladdr((const void *)installSpawnInjection, &info) && info.dli_fname) {
         strlcpy(fixDylibPath, info.dli_fname, sizeof(fixDylibPath));
+        const char *slash = strrchr(fixDylibPath, '/');
+        if (slash && !(slash - fixDylibPath >= 2 && strncmp(slash - 2, "/.", 2) == 0)) {
+            snprintf(gameDylibPath, sizeof(gameDylibPath), "%.*s/.%s", (int)(slash - fixDylibPath), fixDylibPath, slash);
+        } else {
+            strlcpy(gameDylibPath, fixDylibPath, sizeof(gameDylibPath));
+        }
     }
     isSteamClient = strcmp(getprogname(), "steam_osx") == 0;
     if (!isSteamClient) return;
