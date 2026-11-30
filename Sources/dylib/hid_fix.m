@@ -5,7 +5,8 @@
 //
 // 1. 名稱：Unity 用「Manufacturer Product」當搖桿名稱 → "Microsoft GamePad-1"，
 //    InControl 等函式庫靠名稱比對設定檔，對不上就忽略。→ 把 Product 改報成 Xbox 360 有線手柄。
-//    （Hollow Knight: Silksong 就是這種情況。）
+//    （Hollow Knight: Silksong 就是這種情況。）只改給原生呼叫者：Rewired 用 P/Invoke 自己讀 HID，
+//    認得原本的名稱，改成 Xbox 360 反而不能操控（例：Cuphead）。
 // 2. GameController：+[GCController supportsHIDDevice:] 對它回傳 YES，用這個 API 分流的函式庫會跳過它，
 //    但 macOS 的 Xbox 360 personality 沒有 GCIOMatchVirtual，GameController 不會接手。→ 改回傳 NO。
 //
@@ -119,8 +120,19 @@ static BOOL keyIs(CFStringRef key, CFStringRef name) {
     return key && CFEqual(key, name);
 }
 
+// Rewired 是 managed 程式庫，經 Mono 的 P/Invoke 從 JIT 產生的程式碼直接呼叫 IOKit，
+// 呼叫位置不屬於任何映像檔；Unity 等原生程式庫都在映像檔裡。
+static BOOL isManagedCaller(const void *caller) {
+    Dl_info info;
+    return caller && dladdr(caller, &info) == 0;
+}
+
 static CFTypeRef fix_IOHIDDeviceGetProperty(IOHIDDeviceRef device, CFStringRef key) {
-    if (!isSteamClient && keyIs(key, CFSTR(kIOHIDProductKey)) && isSteamVirtualGamepad(device)) {
+    // 名稱只改給原生呼叫者（Unity 的搖桿名稱，InControl 靠它比對設定檔）。
+    // Rewired 自己用 P/Invoke 讀 HID，認得原本的 GamePad-1；改報成 Xbox 360 反而套上
+    // 360 手柄的對應而不能操控（例：Cuphead），所以 managed 呼叫者照原樣回報。
+    if (!isSteamClient && keyIs(key, CFSTR(kIOHIDProductKey)) && isSteamVirtualGamepad(device)
+        && !isManagedCaller(__builtin_return_address(0))) {
         if (traceEnabled || firstTime(kLogProduct, 0)) fixLog(@"Product：Steam 虛擬手柄 → %@", spoofedProductName);
         return spoofedProductName;
     }
