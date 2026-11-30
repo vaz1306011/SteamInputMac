@@ -230,6 +230,13 @@ static void *fix_dlsym(void *handle, const char *symbol) {
         return (void *)wrappedAddInternalCall;
     }
     if (strcmp(symbol, "mono_jit_init_version") == 0) {
+        // 舊版 Mono（Unity 2017 以前的 .NET 3.5 runtime，例如 Cuphead）不認得 --profile，
+        // 傳進去會印 Unsupported command line option 後直接結束；它也沒有新版 profiler API
+        // （舊版也有同名但用法不同的 mono_profiler_create，所以改看 set_jit_done_callback）。
+        if (!dlsym(handle, "mono_profiler_set_jit_done_callback")) {
+            fixLog(@"InControl 轉接：舊版 Mono（沒有新版 profiler API），不載入 profiler");
+            return result;
+        }
         originalJitInitVersion = result;
         jitParseOptions = dlsym(handle, "mono_jit_parse_options");
         fixLog(@"InControl 轉接：偵測到 Mono，將載入 profiler");
