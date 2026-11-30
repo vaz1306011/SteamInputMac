@@ -98,6 +98,16 @@ dylib 在 Steam 用戶端裡裝主動式 event tap（HID 層，在系統快速�
 前景切到 Steam 開的遊戲（環境變數有 `SteamGameId`）時，輸入法不是英文類（ASCII）就切到英文；
 離開遊戲時若輸入法還是被切過去的那個，就切回原本的。在遊戲裡自己切回中文則不再干涉（要在遊戲裡打中文時可以這樣用）。
 
+### logo 鍵偶爾要按兩下
+
+快速點一下 logo（例如剛放開方向鍵就急著按）時，Steam 常把它當成 logo 組合鍵的開頭，不開介面
+（`controller_ui.txt` 記「Guide button skipped due to chording」）；Valve 原版不注入也一樣。
+比對 Steam 收到的 report，按住期間其他輸入都是靜止的，差別只在按住多久：被跳過的大多不到 120ms，成功的 120ms 以上
+（Steam 按下 logo 時要先載入組合鍵設定，每次 200ms 以上，還沒切完就放開會判斷錯）。
+dylib 在 Steam 用戶端收到 Steam Controller 2 的 report 前，logo 按住不到 200ms、期間沒有其他輸入就放開時，
+讓 Steam 看到的 logo 繼續按到 200ms 才放開；拉長期間一有其他輸入就立刻放開，按住 logo 再操作的組合鍵照常運作。
+代價是快速點擊時介面晚約 0.1 秒出現。建立 `~/.local/share/steaminputmac/disable-guide` 後重開 Steam 可停用。
+
 ### Big Picture 開遊戲、按「繼續」不會切到遊戲
 
 Steam 用 `NSRunningApplication` 把它自己 spawn 出來的程序叫到前景。遊戲經過 NotProton（Wine）等相容層時，

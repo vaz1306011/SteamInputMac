@@ -19,6 +19,7 @@
 #import <os/lock.h>
 #import <sys/time.h>
 #import "rumble.h"
+#import "guide_fix.h"
 
 void installSpawnInjection(void);
 void installActivateFix(void);
@@ -328,6 +329,7 @@ static void tracedInputReport(void *context, IOReturn result, void *sender, IOHI
 
 static void fix_IOHIDDeviceRegisterInputReportCallback(IOHIDDeviceRef device, uint8_t *report, CFIndex length,
                                                        IOHIDReportCallback callback, void *context) {
+    if (isSteamClient) guideFixWrap(device, &callback, &context);   // Steam 用 hidapi 讀手柄，走這裡
     if (traceOnce(kTraceInputReport, device)) {
         fixLog(@"RegisterInputReportCallback %@ buffer=%ld", describeDevice(device), (long)length);
         if (callback && isSteamVirtualGamepad(device)) {
