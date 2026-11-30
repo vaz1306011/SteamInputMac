@@ -6,7 +6,6 @@
 //   分不出按鍵來自手柄還是實體鍵盤，所以遊戲在前景時實體鍵盤的 F 鍵也一樣直接送給遊戲。
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
-#import <sys/sysctl.h>
 
 void fixLog(NSString *format, ...);
 
@@ -22,38 +21,26 @@ static BOOL isFunctionKey(int64_t code) {
     }
 }
 
+NSString *processEnv(pid_t pid, const char *name);
+
 /// 程序的環境變數裡有沒有 SteamGameId（Steam 開的遊戲都有，Wine 遊戲的視窗程序也有）。
-static BOOL hasSteamGameId(pid_t pid) {
-    int argmax = 0;
-    size_t size = sizeof(argmax);
-    int argmaxMib[2] = { CTL_KERN, KERN_ARGMAX };
-    if (sysctl(argmaxMib, 2, &argmax, &size, NULL, 0) != 0 || argmax <= 0) return NO;
-    char *buffer = malloc(argmax);
-    size = argmax;
-    int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
-    BOOL found = NO;
-    if (sysctl(mib, 3, buffer, &size, NULL, 0) == 0 && size > sizeof(int)) {
-        // 格式：argc、執行檔路徑、argv、環境變數，各以 \0 結尾。Wine 會改寫 argv，所以不照 argc 跳，直接掃到結尾。
-        char *p = buffer + sizeof(int), *end = buffer + size;
-        for (; p < end; p += strnlen(p, end - p) + 1) {
-            if (strncmp(p, "SteamGameId=", 12) == 0 && p[12]) { found = YES; break; }
-        }
-    }
-    free(buffer);
-    return found;
+BOOL processHasSteamGameId(pid_t pid) {
+    return processEnv(pid, "SteamGameId").length > 0;
 }
 
 /// 前景是 Steam 開的遊戲就回傳它的 pid，否則 0。結果依 pid 快取（只在 tap 執行緒用）。
 static pid_t frontmostGamePid(void) {
-    static NSMutableDictionary<NSNumber *, NSNumber *> *cache;
+    static NSMutableDictionary<NSString *, NSNumber *> *cache;
     if (!cache) cache = [NSMutableDictionary dictionary];
     NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
     pid_t pid = app ? app.processIdentifier : 0;
     if (pid <= 0 || pid == getpid()) return 0;
-    NSNumber *isGame = cache[@(pid)];
+    // pid 會被重複使用，所以連啟動時間一起當 key
+    NSString *key = [NSString stringWithFormat:@"%d@%f", pid, app.launchDate.timeIntervalSinceReferenceDate];
+    NSNumber *isGame = cache[key];
     if (!isGame) {
-        isGame = @(hasSteamGameId(pid));
-        cache[@(pid)] = isGame;
+        isGame = @(processHasSteamGameId(pid));
+        cache[key] = isGame;
         fixLog(@"前景 pid %d（%@）%@", pid, app.localizedName, isGame.boolValue ? @"是 Steam 遊戲，F 鍵直接送給它" : @"不是 Steam 遊戲");
     }
     return isGame.boolValue ? pid : 0;
