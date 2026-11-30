@@ -65,6 +65,20 @@ check_writable() {
     rm -f "$STEAM_APP/Contents/.steaminputmac-test"
 }
 
+# 重新簽章後簽章雜湊變了，之前授權給 Steam 的權限都對不上新簽章而被拒，也不會再詢問：
+# - 輸入監控（ListenEvent）：Steam 開不了藍牙直連的手柄（它帶鍵盤介面，開啟需要輸入監控）。
+# - 輔助使用（PostEvent／Accessibility）：系統不准 Steam 建立虛擬手柄 GamePad-1
+#   （IOHIDResourceDeviceUserClient 被 System Policy 擋下），遊戲裡完全不能控制。
+# 重設後 Steam 下次開啟時 macOS 會重新詢問。
+reset_steam_permissions() {
+    local bundle_id service
+    bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$STEAM_APP/Contents/Info.plist" 2>/dev/null || true)"
+    [[ -n "$bundle_id" ]] || return 0
+    for service in ListenEvent PostEvent Accessibility; do
+        tccutil reset "$service" "$bundle_id" >/dev/null 2>&1 || true
+    done
+}
+
 resign() {
     # 內容變了，Valve 的簽章失效；改用 ad-hoc 簽章（不含 hardened runtime）。
     # Valve 啟動器的簽章綁定原 bundle，也要重簽，否則整個 bundle 驗證不過。
@@ -76,6 +90,7 @@ resign() {
             exit 5
         fi
     done
+    reset_steam_permissions
 }
 
 # 解除安裝時重簽整個 bundle；失敗（例如其他工具放了沒簽章的檔案）時只警告，仍把解除安裝做完
@@ -84,6 +99,7 @@ resign_bundle() {
     if ! error="$(codesign -f -s - "$STEAM_APP" 2>&1)"; then
         echo "警告：重新簽章 Steam.app 失敗，Steam 可能無法開啟，可重新安裝 Steam 修復：$error" >&2
     fi
+    reset_steam_permissions
 }
 
 # 舊版（steamac-controller）裝在別的路徑，搬過來，原版 Steam.app 備份才不會遺失
@@ -157,6 +173,7 @@ install)
         resign
         echo "已修補 Steam.app。"
     fi
+    echo "已重設 Steam 的「輸入監控」與「輔助使用」權限；開 Steam 後若詢問，請都允許，否則藍牙手柄偵測不到、遊戲裡也不能控制。"
     [[ -x "$CLIENT" ]] || echo "注意：Steam 還沒下載過用戶端，請先開一次 Steam 並登入，結束後再開才會生效。"
     if steam_running; then echo "Steam 正在執行，重開 Steam 後才會生效。"; fi
     ;;
@@ -178,6 +195,7 @@ uninstall)
             fi
             rm -rf "$STEAM_APP"
             ditto "$BACKUP" "$STEAM_APP"
+            reset_steam_permissions
             echo "已從備份還原原版 Steam.app（含 Valve 簽章）。"
         else
             # 沒有備份：手動換回 Valve 啟動器，只能用 ad-hoc 簽章
