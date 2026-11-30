@@ -37,7 +37,9 @@ static void fix_CGEventPost(CGEventTapLocation tap, CGEventRef event) {
         if ((type == kCGEventKeyDown || type == kCGEventKeyUp) && isFunctionKey(code)) {
             pid_t pid;
             if (type == kCGEventKeyDown) {
-                pid = keyDownTarget[code] = frontmostPid();
+                pid = frontmostPid();
+                // -1：按下時照原本方式送出，放開也要走同一條路，否則系統那邊按鍵會卡住
+                keyDownTarget[code] = pid > 0 ? pid : -1;
             } else {
                 pid = keyDownTarget[code] ? keyDownTarget[code] : frontmostPid();
                 keyDownTarget[code] = 0;
