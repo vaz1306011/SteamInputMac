@@ -5,8 +5,9 @@
 // （每次載入 200ms 以上），還沒切完就放開會判斷錯。Valve 原版不注入也一樣，是 Steam 自己的問題。
 // → 在 Steam 用戶端收到 Steam Controller 2 的 report 前，logo 按住不到 kMinHoldMs、期間也沒有其他輸入就放開時，
 //   讓 Steam 看到的 logo 繼續按著到 kMinHoldMs 才放開。拉長期間一有其他輸入就立刻放開，不會變成組合鍵。
-// 前景是 Steam 遊戲時拉長到 kMinHoldInGameMs：遊戲裡按 logo 時 Steam 還要載入遊戲自己的設定，
-// 實測拉長到 200ms 大多開不出 overlay，按住約半秒則穩定出現。
+// 拉長的長度依前景而定，實測找出的最小值：Big Picture、Steam 視窗 kMinHoldMs（130ms 偶爾失敗、160ms 只有
+// Steam 剛開的第一下失敗），前景是 Steam 遊戲 kMinHoldInGameMs（Steam 還要載入遊戲自己的設定：240ms 有四成失敗、280ms 全部成功）。
+// Steam 切到組合鍵設定時會寫設定給手柄（feature report 01 87 03 2d …），比上限早看到就提早放開。
 // ~/.local/share/steaminputmac/disable-guide 存在時停用。
 //
 // report 格式參考 SDL3 src/joystick/hidapi/SDL_hidapi_steam_triton.c：0x42（有線）／0x45（BLE）／0x47
@@ -25,8 +26,8 @@ static const uint32_t kLogoMask = 0x00010000;
 // 觸碰感應（搖桿、觸控板、握把被手指碰到）不算輸入：按 logo 時手指常常碰著
 static const uint32_t kTouchMask = 0x00100000 | 0x00200000 | 0x01000000 | 0x02000000 | 0x10000000 | 0x20000000;
 static const int kStickDeadzone = 4000;     // 靜止時雜訊約 ±1000，彈回中心的過衝約 2500
-static const double kMinHoldMs = 200;          // Big Picture、Steam 視窗
-static const double kMinHoldInGameMs = 500;    // 前景是 Steam 開的遊戲
+static const double kMinHoldMs = 160;          // Big Picture、Steam 視窗
+static const double kMinHoldInGameMs = 280;    // 前景是 Steam 開的遊戲
 
 static double nowMs(void) {
     static mach_timebase_info_data_t timebase;
@@ -34,12 +35,25 @@ static double nowMs(void) {
     return (double)mach_absolute_time() * timebase.numer / timebase.denom / 1e6;
 }
 
+static int intProperty(IOHIDDeviceRef device, CFStringRef key);
+
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static enum { kIdle, kHeld, kStretching } logoState;
 static double pressedAt;
 static double minHoldMs;          // 這次按下要拉長到多久（按下 logo 時依前景決定）
 static uint32_t buttonsAtPress;   // 按下 logo 時其他按鍵的狀態
 static BOOL otherInput;           // 按住 logo 期間有沒有其他輸入（有就是使用者的組合鍵，不拉長）
+static BOOL steamSwitched;        // 按下 logo 後 Steam 已寫入組合鍵設定（切換完成）
+static double heldMsAtRelease;    // 實際按住多久（紀錄用）
+
+void guideFixSawSetReport(IOHIDDeviceRef device, IOHIDReportType type, const uint8_t *report, CFIndex length) {
+    if (type != kIOHIDReportTypeFeature || !report || length < 4) return;
+    if (report[0] != 0x01 || report[1] != 0x87 || report[2] != 0x03 || report[3] != 0x2D) return;
+    if (intProperty(device, CFSTR(kIOHIDVendorIDKey)) != 0x28DE) return;
+    os_unfair_lock_lock(&lock);
+    if (logoState != kIdle) steamSwitched = YES;
+    os_unfair_lock_unlock(&lock);
+}
 
 /// report 含 report ID（第一個 byte）；只處理狀態 report，就地改寫 logo 的 bit。
 static void applyGuideFix(uint8_t *report, CFIndex length) {
@@ -59,7 +73,8 @@ static void applyGuideFix(uint8_t *report, CFIndex length) {
     for (int i = 0; i < 6; i++) if (axes[i] > kStickDeadzone || axes[i] < -kStickDeadzone) active = YES;
 
     BOOL emit = logoDown;
-    double heldMs = 0;
+    double heldMs = 0, stretchedMs = 0;
+    BOOL bySignal = NO;
     os_unfair_lock_lock(&lock);
     switch (logoState) {
     case kIdle:
@@ -72,23 +87,27 @@ static void applyGuideFix(uint8_t *report, CFIndex length) {
             pressedAt = now;
             buttonsAtPress = others;
             otherInput = NO;
+            steamSwitched = NO;
         }
         break;
     case kHeld:
         if (others != buttonsAtPress || active) otherInput = YES;
         if (logoDown) break;
-        if (!otherInput && now - pressedAt < minHoldMs) {
+        if (!otherInput && !steamSwitched && now - pressedAt < minHoldMs) {
             logoState = kStretching;
             emit = YES;
-            heldMs = now - pressedAt;
+            heldMsAtRelease = now - pressedAt;
         } else {
             logoState = kIdle;
         }
         break;
     case kStretching:
         if (logoDown) { logoState = kHeld; break; }   // 拉長中又按下：當成繼續按著
-        if (others != buttonsAtPress || active || now - pressedAt >= minHoldMs) {
+        if (others != buttonsAtPress || active || steamSwitched || now - pressedAt >= minHoldMs) {
             logoState = kIdle;
+            heldMs = heldMsAtRelease;
+            stretchedMs = now - pressedAt;
+            bySignal = steamSwitched;
         } else {
             emit = YES;
         }
@@ -96,7 +115,10 @@ static void applyGuideFix(uint8_t *report, CFIndex length) {
     }
     os_unfair_lock_unlock(&lock);
 
-    if (heldMs > 0) fixLog(@"logo 鍵：只按住 %.0f ms，拉長到 %.0f ms 再放開，免得 Steam 當成組合鍵", heldMs, minHoldMs);
+    if (stretchedMs > 0) {
+        fixLog(@"logo 鍵：只按住 %.0f ms，拉長到 %.0f ms 才放開（%@），免得 Steam 當成組合鍵",
+               heldMs, stretchedMs, bySignal ? @"Steam 已切到組合鍵設定" : @"等到上限");
+    }
     if (emit != logoDown) {
         buttons = emit ? buttons | kLogoMask : buttons & ~kLogoMask;
         memcpy(buttonsField, &buttons, 4);

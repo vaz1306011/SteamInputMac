@@ -207,6 +207,7 @@ static void logUnsupportedReport(uint64_t kind, IOHIDReportType type, CFIndex re
 
 static IOReturn fix_IOHIDDeviceSetReport(IOHIDDeviceRef device, IOHIDReportType type, CFIndex reportID,
                                          const uint8_t *report, CFIndex length) {
+    if (isSteamClient) guideFixSawSetReport(device, type, report, length);
     if (!isSteamClient && isSteamVirtualGamepad(device)) {
         if (traceEnabled) fixLog(@"SetReport 虛擬手柄 type=%d id=%ld %@", type, (long)reportID, hexString(report, length));
         if (forwardXbox360Rumble(type, report, length)) return kIOReturnSuccess;
@@ -218,6 +219,7 @@ static IOReturn fix_IOHIDDeviceSetReport(IOHIDDeviceRef device, IOHIDReportType 
 static IOReturn fix_IOHIDDeviceSetReportWithCallback(IOHIDDeviceRef device, IOHIDReportType type, CFIndex reportID,
                                                      const uint8_t *report, CFIndex length, CFTimeInterval timeout,
                                                      IOHIDReportCallback callback, void *context) {
+    if (isSteamClient) guideFixSawSetReport(device, type, report, length);
     if (!isSteamClient && isSteamVirtualGamepad(device)) {
         if (traceEnabled) fixLog(@"SetReportWithCallback 虛擬手柄 type=%d id=%ld %@", type, (long)reportID, hexString(report, length));
         if (forwardXbox360Rumble(type, report, length)) {
