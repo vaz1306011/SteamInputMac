@@ -139,7 +139,7 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
     }
     guard let asset = release.dmg else { throw CommandError(message: "這個版本沒有 DMG 可下載") }
 
-    await log("下載 \(asset.name)…")
+    await log("正在下載 \(asset.name)…")
     let (tmp, response) = try await URLSession.shared.download(from: asset.browser_download_url)
     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
         throw CommandError(message: "下載失敗（HTTP \(http.statusCode)）")
@@ -152,7 +152,7 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
 
     let mount = fm.temporaryDirectory.appendingPathComponent("SteamInputMac-\(UUID().uuidString)")
     try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-    await log("掛載 DMG…")
+    await log("正在掛載 DMG…")
     try await runCommand("/usr/bin/hdiutil", ["attach", dmg.path, "-nobrowse", "-readonly", "-noautoopen",
                                               "-mountpoint", mount.path])
     do {
@@ -334,7 +334,11 @@ final class InstallerModel: ObservableObject {
     @Published var installs: [SteamInstall] = []
     @Published var selected: SteamInstall?
     @Published var log = ""
-    @Published var busy = false
+    @Published var busy = false {
+        didSet { if !busy { progress = nil } }
+    }
+    /// 正在進行的步驟，忙碌時顯示在狀態頁最上面
+    @Published var progress: String?
     @Published var fixInstalled = false
     @Published var clientDownloaded = false
     @Published var appManagement: AppManagementAccess = .unknown
@@ -449,10 +453,15 @@ final class InstallerModel: ObservableObject {
     private func installLatest() {
         guard let release = latestRelease else { return }
         busy = true
+        notice = nil
         append("▶︎ 取得最新版 \(release.version)")
+        progress = "正在取得最新版 \(release.version)…"
         Task {
             do {
-                let dir = try await preparePayload(for: release) { self.append($0) }
+                let dir = try await preparePayload(for: release) {
+                    self.append($0)
+                    self.progress = $0
+                }
                 busy = false
                 run(.install, from: dir, version: release.version)
             } catch {
@@ -499,6 +508,9 @@ final class InstallerModel: ObservableObject {
         busy = true
         notice = nil
         append("▶︎ \(action.title)\(version.map { " \($0)" } ?? "")：\(target.url.path)")
+        progress = action == .install
+            ? "正在安裝 SteamInputMac\(version.map { " \($0)" } ?? "")…"
+            : "正在移除 SteamInputMac 並還原 Steam…"
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -545,6 +557,7 @@ final class InstallerModel: ObservableObject {
     private func quitSteam() async -> Bool {
         guard steamIsRunning else { return true }
         append("▶︎ 結束 Steam")
+        progress = "正在結束 Steam…"
         for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == steamBundleID {
             app.terminate()
         }
@@ -569,6 +582,7 @@ final class InstallerModel: ObservableObject {
             // 授權在 Steam 下次開啟時才會重新詢問
             guard await quitSteam() else { return }
             append("▶︎ 重設 Steam 的輸入監控與輔助使用權限")
+            progress = "正在重設控制器權限…"
             do {
                 for service in ["ListenEvent", "PostEvent", "Accessibility"] {
                     try await runCommand("/usr/bin/tccutil", ["reset", service, bundleID])
@@ -595,13 +609,15 @@ final class InstallerModel: ObservableObject {
 enum Dot {
     /// 空心圓：未安裝、未執行
     case ok, warning, error, inactive, none
+    /// 轉圈：進行中
+    case progress
 
     var color: Color? {
         switch self {
         case .ok: return .green
         case .warning: return .orange
         case .error: return .red
-        case .inactive, .none: return nil
+        case .inactive, .none, .progress: return nil
         }
     }
 }
@@ -619,6 +635,8 @@ struct ItemRow<Trailing: View>: View {
             Group {
                 if let color = dot.color {
                     Circle().fill(color).frame(width: 8, height: 8)
+                } else if dot == .progress {
+                    ProgressView().controlSize(.mini)
                 } else if dot == .inactive {
                     Circle().strokeBorder(.secondary, lineWidth: 1).frame(width: 9, height: 9)
                 } else {
@@ -627,7 +645,7 @@ struct ItemRow<Trailing: View>: View {
             }
             .frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).fontWeight(.semibold)
+                Text(title).fontWeight(dot == .progress ? .regular : .semibold)
                 if let detail {
                     Text(detail)
                         .foregroundStyle(.secondary)
@@ -660,7 +678,11 @@ struct StatusPage: View {
 
     var body: some View {
         Form {
-            if let notice = model.notice {
+            if model.busy, let progress = model.progress {
+                Section {
+                    ItemRow(dot: .progress, title: progress)
+                }
+            } else if let notice = model.notice {
                 Section {
                     ItemRow(dot: notice.ok ? .ok : .error, title: notice.title, detail: notice.detail) {
                         if notice.needsAppManagement {
@@ -712,7 +734,6 @@ struct StatusPage: View {
             let canAct = model.selected != nil && !model.busy
             ItemRow(dot: !model.fixInstalled ? .inactive : patched ? .ok : .warning, title: "SteamInputMac",
                     detail: steamInputMacDetail(patched: patched)) {
-                if model.busy { ProgressView().controlSize(.small) }
                 // Steam 更新蓋掉 Steam.app 後會變回未修補，按「安裝」就是重新修補，不需要另外的重新安裝按鈕
                 if !patched {
                     Button("安裝") { model.install() }
