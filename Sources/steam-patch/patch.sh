@@ -10,8 +10,16 @@
 set -euo pipefail
 
 STEAM_APP="${STEAM_APP:-/Applications/Steam.app}"
+STEAM_APP="${STEAM_APP%/}"
 DATA_DIR="$HOME/.local/share/steaminputmac"
-BACKUP="$DATA_DIR/Steam.app.orig"
+DEFAULT_APP="/Applications/Steam.app"
+LEGACY_BACKUP="$DATA_DIR/Steam.app.orig"
+# 每個 Steam.app 位置各自一份備份；預設位置沿用舊路徑，其他位置用路徑雜湊區分
+if [[ "$STEAM_APP" == "$DEFAULT_APP" ]]; then
+    BACKUP="$LEGACY_BACKUP"
+else
+    BACKUP="$DATA_DIR/Steam.app.orig.$(printf '%s' "$STEAM_APP" | shasum | cut -c1-12)"
+fi
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 MACOS="$STEAM_APP/Contents/MacOS"
 CLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx"
@@ -68,7 +76,7 @@ migrate_old_install() {
     local old="$HOME/.local/share/steamac-controller"
     [[ -d "$old" ]] || return 0
     if [[ -d "$DATA_DIR" ]]; then
-        [[ -d "$old/Steam.app.orig" && ! -d "$BACKUP" ]] && mv "$old/Steam.app.orig" "$BACKUP"
+        if [[ -d "$old/Steam.app.orig" && ! -d "$LEGACY_BACKUP" ]]; then mv "$old/Steam.app.orig" "$LEGACY_BACKUP"; fi
         rm -rf "$old"
     else
         mkdir -p "$(dirname "$DATA_DIR")"
@@ -78,6 +86,29 @@ migrate_old_install() {
     echo "已將舊版安裝搬移到 $DATA_DIR"
 }
 migrate_old_install
+
+# 舊版不分位置，其他位置的備份也放在 Steam.app.orig。預設位置沒有被修補時，那份備份只可能屬於其他位置，搬過去。
+migrate_shared_backup() {
+    [[ "$BACKUP" != "$LEGACY_BACKUP" && ! -d "$BACKUP" && -d "$LEGACY_BACKUP" && -f "$MACOS/steam_osx.valve" ]] || return 0
+    [[ -f "$DEFAULT_APP/Contents/MacOS/steam_osx.valve" ]] && return 0
+    mv "$LEGACY_BACKUP" "$BACKUP"
+}
+migrate_shared_backup
+
+# 移除修正檔與這個位置的備份（kept_backup 時保留）；其他位置的備份不動，沒有剩下東西才刪掉整個資料夾
+remove_data() {
+    [[ -d "$DATA_DIR" ]] || return 0
+    local entry
+    for entry in "$DATA_DIR"/* "$DATA_DIR"/.[!.]*; do
+        [[ -e "$entry" ]] || continue
+        case "${entry##*/}" in
+            Steam.app.orig*)
+                if [[ "$entry" == "$BACKUP" ]] && (( ! kept_backup )); then rm -rf "$entry"; fi ;;
+            *) rm -rf "$entry" ;;
+        esac
+    done
+    rmdir "$DATA_DIR" 2>/dev/null || true
+}
 
 case "${1:-status}" in
 install)
@@ -141,12 +172,13 @@ uninstall)
         # 之前保留下來的原版備份（Steam.app 仍是被改過的 ad-hoc 版本）不能刪
         if [[ -d "$BACKUP" ]] && launcher_is_adhoc; then kept_backup=1; fi
     fi
+    # 保留的備份是唯一能拿回 Valve 簽章原版的來源，留給使用者之後移除其他工具時用
+    remove_data
     if (( kept_backup )); then
-        # 備份是唯一能拿回 Valve 簽章原版的來源，留給使用者之後移除其他工具時用
-        find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name Steam.app.orig -exec rm -rf {} +
         echo "已移除修正檔，原版 Steam.app 備份保留在 $BACKUP（不需要可自行刪除）"
+    elif [[ -d "$DATA_DIR" ]]; then
+        echo "已移除修正檔，其他位置 Steam.app 的備份仍保留在 $DATA_DIR"
     else
-        rm -rf "$DATA_DIR"
         echo "已移除 $DATA_DIR"
     fi
     if steam_running; then echo "Steam 正在執行，重開 Steam 後才會完全停用修正。"; fi
