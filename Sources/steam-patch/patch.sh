@@ -195,7 +195,7 @@ uninstall)
     if (( kept_backup )); then
         echo "已移除修正檔，原版 Steam.app 備份保留在 $BACKUP（不需要可自行刪除）"
     elif [[ -d "$DATA_DIR" ]]; then
-        echo "已移除修正檔，其他位置 Steam.app 的備份仍保留在 $DATA_DIR"
+        echo "已移除修正檔，其他位置 Steam.app 的備份仍保留在 $DATA_DIR（其他位置需重新安裝才會套用修正）"
     else
         echo "已移除 $DATA_DIR"
     fi
