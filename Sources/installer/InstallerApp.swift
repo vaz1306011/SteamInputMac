@@ -5,6 +5,7 @@ import SwiftUI
 
 let steamBundleID = "com.valvesoftware.steam"
 let appManagementSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")!
+let inputMonitoringSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
 let latestReleaseAPI = URL(string: "https://api.github.com/repos/vaz1306011/SteamInputMac/releases/latest")!
 let releasesPageURL = URL(string: "https://github.com/vaz1306011/SteamInputMac/releases")!
 /// patch.sh 安裝時需要的檔案（安裝程式 Resources 裡的內容）
@@ -28,6 +29,9 @@ enum Paths {
         "Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx")
     static let log = home.appendingPathComponent("Library/Logs/SteamInputMac.log")
     static let downloads = home.appendingPathComponent("Library/Caches/SteamInputMac")
+
+    /// Steam 用戶端裡的 dylib 回報的「輸入監控」狀態：granted / denied / unknown
+    static let inputMonitoring = dataDir.appendingPathComponent("input-monitoring")
 
     static var fixInstalled: Bool {
         FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("libSteamInputMac.dylib").path)
@@ -198,6 +202,52 @@ func findSteamInstalls() -> [SteamInstall] {
         .map(SteamInstall.init)
 }
 
+// MARK: - 權限
+
+enum AppManagementAccess {
+    case unknown
+    case granted
+    /// 被「App 管理」擋下（EPERM）
+    case denied
+    /// 一般的檔案權限不足（EACCES），例如 Steam.app 屬於其他使用者
+    case noFilePermission
+}
+
+/// 實際在 Steam.app 裡建立再刪除測試檔，判斷安裝程式能否修改它（patch.sh 也是這樣檢查）。
+/// 被擋時系統可能跳通知，所以只在必要時呼叫，不放進定時更新。
+func checkAppManagement(_ install: SteamInstall) -> AppManagementAccess {
+    let path = install.url.appendingPathComponent("Contents/.steaminputmac-test").path
+    let fd = open(path, O_WRONLY | O_CREAT, 0o644)
+    if fd >= 0 {
+        close(fd)
+        unlink(path)
+        return .granted
+    }
+    switch errno {
+    case EPERM: return .denied
+    case EACCES, EROFS: return .noFilePermission
+    default: return .unknown
+    }
+}
+
+enum InputMonitoringAccess: String {
+    case granted, denied, unknown
+
+    static var current: InputMonitoringAccess? {
+        guard let text = try? String(contentsOf: Paths.inputMonitoring, encoding: .utf8) else { return nil }
+        return InputMonitoringAccess(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+/// 重新開啟安裝程式：「App 管理」的授權要重開才生效
+func relaunchInstaller() {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", Bundle.main.bundlePath]
+    try? process.run()
+    NSApp.terminate(nil)
+}
+
 var steamIsRunning: Bool {
     NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == steamBundleID }
 }
@@ -219,11 +269,25 @@ final class InstallerModel: ObservableObject {
     @Published var steamRunning = false
     @Published var fixInstalled = false
     @Published var clientDownloaded = false
-    @Published var needsPermission = false
+    @Published var appManagement: AppManagementAccess = .unknown
+    @Published var inputMonitoring: InputMonitoringAccess?
     @Published var installedVersion: String?
     @Published var latest: LatestState = .checking
+    /// 最近一次操作的結果，顯示在狀態頁最上面
+    @Published var notice: Notice?
+
+    struct Notice {
+        let ok: Bool
+        let detail: String
+        var title: String { ok ? "已完成" : "操作失敗" }
+        /// 失敗原因是「App 管理」沒允許
+        var needsAppManagement = false
+    }
 
     private var timer: Timer?
+    private var activeObserver: NSObjectProtocol?
+    /// 上次檢查「App 管理」時選的 Steam.app
+    private var checkedTarget: String?
 
     init() {
         refresh()
@@ -231,6 +295,17 @@ final class InstallerModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        // 從系統設定切回來時重新檢查權限
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.checkPermissions() }
+        }
+    }
+
+    func checkPermissions() {
+        checkedTarget = selected?.id
+        appManagement = selected.map(checkAppManagement) ?? .unknown
+        inputMonitoring = InputMonitoringAccess.current
     }
 
     func refresh() {
@@ -247,6 +322,8 @@ final class InstallerModel: ObservableObject {
         fixInstalled = Paths.fixInstalled
         clientDownloaded = Paths.clientDownloaded
         installedVersion = Paths.installedVersion
+        inputMonitoring = InputMonitoringAccess.current
+        if !busy, selected?.id != checkedTarget { checkPermissions() }
     }
 
     var latestRelease: Release? {
@@ -254,12 +331,26 @@ final class InstallerModel: ObservableObject {
         return nil
     }
 
-    /// 有比目前安裝的（未安裝時則比安裝程式內附的）更新的版本可裝
-    var updateAvailable: Bool {
-        guard let r = latestRelease else { return false }
-        guard fixInstalled else { return isNewer(r.version, than: bundledVersion) }
+    /// 安裝時要下載的版本：GitHub 上有比內附更新的就用它；自己編譯的版本（例如 dev）一律用內附
+    var releaseToDownload: Release? {
+        guard versionComponents(bundledVersion) != nil, let r = latestRelease,
+              isNewer(r.version, than: bundledVersion) else { return nil }
+        return r
+    }
+
+    /// 按「安裝」會裝的版本
+    var installVersion: String { releaseToDownload?.version ?? bundledVersion }
+
+    /// 會裝的版本比目前安裝的新
+    var installIsUpdate: Bool {
+        guard fixInstalled, versionComponents(installVersion) != nil else { return false }
         guard let installed = installedVersion else { return true }
-        return isNewer(r.version, than: installed)
+        return isNewer(installVersion, than: installed)
+    }
+
+    /// 安裝／重新安裝：GitHub 有較新版本就下載它，否則（或下載失敗時）用安裝程式內附的檔案
+    func install() {
+        if releaseToDownload != nil { installLatest() } else { run(.install) }
     }
 
     func checkLatest() {
@@ -280,10 +371,9 @@ final class InstallerModel: ObservableObject {
     }
 
     /// 下載最新版並安裝，不需要重新下載安裝程式
-    func installLatest() {
+    private func installLatest() {
         guard let release = latestRelease else { return }
         busy = true
-        needsPermission = false
         append("▶︎ 取得最新版 \(release.version)")
         Task {
             do {
@@ -291,8 +381,9 @@ final class InstallerModel: ObservableObject {
                 busy = false
                 run(.install, from: dir, version: release.version)
             } catch {
-                append("❌ 取得最新版失敗：\(error.localizedDescription)")
+                append("⚠️ 取得最新版失敗：\(error.localizedDescription)，改用安裝程式內附的 \(bundledVersion)")
                 busy = false
+                run(.install)
             }
         }
     }
@@ -320,7 +411,7 @@ final class InstallerModel: ObservableObject {
             return
         }
         busy = true
-        needsPermission = false
+        notice = nil
         append("▶︎ \(action.title)\(version.map { " \($0)" } ?? "")：\(target.url.path)")
 
         let process = Process()
@@ -341,9 +432,15 @@ final class InstallerModel: ObservableObject {
                 self.append(output.trimmingCharacters(in: .whitespacesAndNewlines))
                 if status == 0 {
                     self.append("✅ \(action.title)完成")
+                    self.notice = Notice(ok: true, detail: action == .install ? "SteamInputMac 安裝成功。" : "SteamInputMac 已移除。")
                 } else {
                     self.append("❌ \(action.title)失敗（代碼 \(status)）")
-                    self.needsPermission = status == 3
+                    if status == 3 { self.appManagement = .denied }
+                    // patch.sh 失敗時把原因印在最後一行
+                    let reason = output.split(separator: "\n").last.map(String.init) ?? "\(action.title)失敗（代碼 \(status)）。"
+                    self.notice = status == 3
+                        ? Notice(ok: false, detail: "無法寫入檔案。SteamInputMac 需要「App 管理」權限。", needsAppManagement: true)
+                        : Notice(ok: false, detail: reason)
                 }
                 self.busy = false
                 self.refresh()
@@ -353,6 +450,7 @@ final class InstallerModel: ObservableObject {
             try process.run()
         } catch {
             append("❌ 無法執行安裝腳本：\(error.localizedDescription)")
+            notice = Notice(ok: false, detail: "無法執行安裝腳本。")
             busy = false
         }
     }
@@ -370,11 +468,31 @@ final class InstallerModel: ObservableObject {
             }
             if steamIsRunning {
                 append("❌ Steam 沒有結束，請手動結束後再開。")
+                notice = Notice(ok: false, detail: "Steam 沒有結束，請手動結束後再開。")
             } else {
                 _ = try? await NSWorkspace.shared.openApplication(at: target.url, configuration: .init())
                 append("✅ 已重新開啟 Steam")
+                notice = Notice(ok: true, detail: "Steam 已重新啟動。")
             }
             busy = false
+            refresh()
+        }
+    }
+
+    /// 清除 Steam 的「輸入監控」授權，讓 macOS 下次 Steam 開手柄時重新詢問
+    func resetInputMonitoring() {
+        let bundleID = selected.flatMap { Bundle(url: $0.url)?.bundleIdentifier } ?? steamBundleID
+        append("▶︎ 重設 Steam 的輸入監控權限")
+        Task {
+            do {
+                try await runCommand("/usr/bin/tccutil", ["reset", "ListenEvent", bundleID])
+                try? FileManager.default.removeItem(at: Paths.inputMonitoring)
+                append("✅ 已重設輸入監控權限")
+                notice = Notice(ok: true, detail: "控制器權限已重設。")
+            } catch {
+                append("❌ 重設輸入監控權限失敗：\(error.localizedDescription)")
+                notice = Notice(ok: false, detail: "無法重設控制器權限。")
+            }
             refresh()
         }
     }
@@ -387,218 +505,278 @@ final class InstallerModel: ObservableObject {
 
 // MARK: - 介面
 
-extension Color {
-    static let background = Color(red: 0.11, green: 0.15, blue: 0.18)
-    static let panel = Color(red: 0.15, green: 0.20, blue: 0.24)
-    static let banner = Color(red: 0.91, green: 0.82, blue: 0.24)
-    static let installGreen = Color(red: 0.0, green: 0.53, blue: 0.25)
-    static let repairBlue = Color(red: 0.35, green: 0.40, blue: 0.95)
-    static let uninstallRed = Color(red: 0.89, green: 0.0, blue: 0.20)
-}
+/// 狀態燈
+enum Dot {
+    /// 空心圓：未安裝、未執行
+    case ok, warning, error, inactive, none
 
-struct ActionButton: View {
-    let title: String
-    let color: Color
-    let enabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 15, design: .monospaced))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(.white)
-                .background(color.opacity(enabled ? 1 : 0.35), in: RoundedRectangle(cornerRadius: 8))
+    var color: Color? {
+        switch self {
+        case .ok: return .green
+        case .warning: return .orange
+        case .error: return .red
+        case .inactive, .none: return nil
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
     }
 }
 
-struct StatusRow: View {
-    let ok: Bool
-    let text: String
+/// 分組列表裡的一列：左邊狀態燈、標題與說明，右邊放按鈕
+struct ItemRow<Trailing: View>: View {
+    var dot: Dot = .none
+    let title: String
+    var detail: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        Label(text, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-            .foregroundStyle(ok ? Color.green : Color.orange)
-            .font(.system(size: 13, design: .monospaced))
+        HStack(alignment: .center, spacing: 10) {
+            // 沒有狀態燈也保留同寬的位置，讓每列標題對齊
+            Group {
+                if let color = dot.color {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                } else if dot == .inactive {
+                    Circle().strokeBorder(.secondary, lineWidth: 1).frame(width: 9, height: 9)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).fontWeight(.semibold)
+                if let detail {
+                    Text(detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.vertical, 4)
     }
 }
 
-struct VersionPanel: View {
+extension ItemRow where Trailing == EmptyView {
+    init(dot: Dot = .none, title: String, detail: String? = nil) {
+        self.init(dot: dot, title: title, detail: detail) { EmptyView() }
+    }
+}
+
+enum Page: String, CaseIterable, Identifiable {
+    case status, log
+    var id: String { rawValue }
+    var title: String { self == .status ? "狀態" : "紀錄" }
+    var icon: String { self == .status ? "checklist" : "doc.text" }
+}
+
+struct StatusPage: View {
     @ObservedObject var model: InstallerModel
 
-    var latestText: String {
-        switch model.latest {
-        case .checking: return "檢查中…"
-        case .found(let r): return r.version
-        case .failed: return "無法取得"
+    var body: some View {
+        Form {
+            if let notice = model.notice {
+                Section {
+                    ItemRow(dot: notice.ok ? .ok : .error, title: notice.title, detail: notice.detail) {
+                        if notice.needsAppManagement {
+                            Button("打開系統設定") { NSWorkspace.shared.open(appManagementSettingsURL) }
+                        }
+                    }
+                }
+            }
+
+            steamSection
+            permissionsSection
+            uninstallSection
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: Steam
+
+    func steamInputMacDetail(patched: Bool) -> String {
+        if !model.fixInstalled { return "尚未安裝。" }
+        let version = model.installedVersion ?? "版本不明"
+        if !patched { return "Steam 已還原，需要重新安裝。" }
+        if model.installIsUpdate { return "已安裝 (\(version))，可更新到 \(model.installVersion)。" }
+        return "已安裝 (\(version))"
+    }
+
+    var steamSection: some View {
+        Section("Steam") {
+            ItemRow(title: "位置", detail: model.selected?.url.path ?? "找不到 Steam。") {
+                Menu("選擇…") {
+                    ForEach(model.installs) { install in
+                        Button {
+                            model.selected = install
+                        } label: {
+                            if model.selected == install {
+                                Label(install.url.path, systemImage: "checkmark")
+                            } else {
+                                Text(install.url.path)
+                            }
+                        }
+                    }
+                    if !model.installs.isEmpty { Divider() }
+                    Button("其他位置…") { model.addCustomLocation() }
+                }
+                .fixedSize()
+            }
+
+            let patched = model.selected?.isPatched ?? false
+            let canAct = model.selected != nil && !model.busy
+            ItemRow(dot: !model.fixInstalled ? .inactive : patched ? .ok : .warning, title: "SteamInputMac",
+                    detail: steamInputMacDetail(patched: patched)) {
+                if model.busy { ProgressView().controlSize(.small) }
+                // Steam 更新蓋掉 Steam.app 後會變回未修補，按「安裝」就是重新修補，不需要另外的重新安裝按鈕
+                if !patched {
+                    Button("安裝") { model.install() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canAct)
+                } else if model.installIsUpdate {
+                    Button("更新") { model.install() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canAct)
+                }
+            }
+
+            if !model.clientDownloaded {
+                ItemRow(dot: .warning, title: "Steam 用戶端", detail: "尚未下載，請先開啟 Steam 並登入一次。")
+            }
+
+            // 只有 Steam 執行中才需要提醒重開
+            if model.steamRunning {
+                ItemRow(title: "重新啟動 Steam", detail: "Steam 正在執行，重新啟動後才會套用變更。") {
+                    Button("重新啟動") { model.restartSteam() }
+                        .disabled(model.busy || model.selected == nil)
+                }
+            }
         }
     }
 
-    var body: some View {
-        HStack(alignment: .center, spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("目前安裝：\(model.fixInstalled ? (model.installedVersion ?? "不明（舊版）") : "未安裝")")
-                HStack(spacing: 6) {
-                    Text("最新版本：\(latestText)")
-                    if case .failed(let message) = model.latest {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(message)
-                    }
-                    Button {
-                        model.checkLatest()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("重新檢查")
-                    Button("Releases") { NSWorkspace.shared.open(releasesPageURL) }
-                        .buttonStyle(.link)
-                }
-                Text("安裝程式內附：\(bundledVersion)").foregroundStyle(.secondary)
-            }
-            .font(.system(size: 13, design: .monospaced))
+    // MARK: 解除安裝
 
-            Spacer()
-
-            if model.updateAvailable, let r = model.latestRelease {
-                ActionButton(title: model.fixInstalled ? "更新到 \(r.version)" : "安裝最新版 \(r.version)", color: .installGreen,
-                             enabled: model.selected != nil && !model.busy) {
-                    model.installLatest()
+    @ViewBuilder var uninstallSection: some View {
+        let patched = model.selected?.isPatched ?? false
+        if patched || model.fixInstalled {
+            Section {
+                ItemRow(title: "全部移除",
+                        detail: "移除 SteamInputMac 並將 Steam 恢復原狀。") {
+                    Button("移除") { model.run(.uninstall) }
+                        .disabled(model.selected == nil || model.busy)
                 }
-                .frame(width: 220)
-            } else if model.fixInstalled, model.latestRelease != nil {
-                Label("已是最新版", systemImage: "checkmark.seal.fill")
-                    .foregroundStyle(.green)
-                    .font(.system(size: 13, design: .monospaced))
             }
         }
-        .padding(12)
-        .background(Color.panel, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    // MARK: 權限
+
+    var appManagementDetail: String {
+        switch model.appManagement {
+        case .granted: return "已允許。"
+        case .denied: return "未允許，無法修改 Steam。允許後請重新開啟。"
+        case .noFilePermission: return "沒有寫入 Steam 的檔案權限。"
+        case .unknown: return "無法確認。"
+        }
+    }
+
+    var inputMonitoringDetail: String {
+        switch model.inputMonitoring {
+        case .granted: return "已允許。"
+        case .denied: return "未允許，Steam 偵測不到藍牙手柄。"
+        case .unknown: return "尚未詢問，Steam 連上手柄時會詢問。"
+        case nil: return model.fixInstalled ? "尚未取得，開啟 Steam 後顯示。" : "安裝後才會檢查。"
+        }
+    }
+
+    var permissionsSection: some View {
+        Section("權限") {
+            ItemRow(dot: model.appManagement == .granted ? .ok : .error, title: "App 管理",
+                    detail: appManagementDetail) {
+                if model.appManagement != .granted && model.appManagement != .noFilePermission {
+                    Button("打開系統設定") { NSWorkspace.shared.open(appManagementSettingsURL) }
+                }
+                if model.appManagement == .denied {
+                    Button("重新開啟") { relaunchInstaller() }
+                }
+            }
+
+            ItemRow(dot: model.inputMonitoring == .granted ? .ok : model.inputMonitoring == .denied ? .error
+                        : model.fixInstalled ? .warning : .inactive,
+                    title: "Steam 輸入監控", detail: inputMonitoringDetail) {
+                if model.inputMonitoring != .granted {
+                    Button("打開系統設定") { NSWorkspace.shared.open(inputMonitoringSettingsURL) }
+                }
+            }
+
+            ItemRow(title: "控制器權限", detail: "清除 Steam 的控制器權限，讓 macOS 重新詢問授權。") {
+                Button("重設") { model.resetInputMonitoring() }
+                    .disabled(model.busy)
+            }
+        }
+    }
+}
+
+struct LogPage: View {
+    @ObservedObject var model: InstallerModel
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                Text(model.log.isEmpty ? "執行紀錄會顯示在這裡。" : model.log)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(model.log.isEmpty ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(16)
+                Color.clear.frame(height: 1).id("bottom")
+            }
+            .onChange(of: model.log) { proxy.scrollTo("bottom") }
+        }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([Paths.log])
+                } label: {
+                    Label("顯示紀錄檔", systemImage: "folder")
+                }
+                .help("在 Finder 顯示 \(Paths.log.lastPathComponent)")
+            }
+        }
     }
 }
 
 struct ContentView: View {
     @StateObject private var model = InstallerModel()
+    @State private var page: Page? = .status
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(spacing: 4) {
-                Text("SteamInputMac")
-                    .font(.system(size: 30, weight: .medium, design: .monospaced))
-                Text("Steam 手柄修正安裝程式")
-                    .font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(.secondary)
+        NavigationSplitView {
+            List(Page.allCases, selection: $page) { p in
+                Label(p.title, systemImage: p.icon).tag(p)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 8)
-
-            Text("""
-            讓 Steam Controller 在 Mac 的 Steam 遊戲裡可以操控：修正 Steam Input 的虛擬手柄，\
-            讓遊戲能辨識它。安裝會修補 Steam.app（自動備份原版，解除安裝即可還原；\
-            若有其他工具如 NotProton 也改過 Steam.app，則保留它們的修改），之後照常從 Steam 開遊戲。
-            """)
-            .font(.system(size: 13, design: .monospaced))
-            .foregroundStyle(.black)
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.banner, in: RoundedRectangle(cornerRadius: 6))
-
-            Text("請選擇要修補的 Steam")
-                .font(.system(size: 20, design: .monospaced))
-
-            VStack(alignment: .leading, spacing: 8) {
-                if model.installs.isEmpty {
-                    Text("找不到 Steam.app，請先安裝 Steam。")
-                        .foregroundStyle(.orange)
+            .navigationSplitViewColumnWidth(min: 160, ideal: 180)
+        } detail: {
+            Group {
+                switch page ?? .status {
+                case .status: StatusPage(model: model)
+                case .log: LogPage(model: model)
                 }
-                ForEach(model.installs) { install in
+            }
+            .navigationTitle((page ?? .status).title)
+            .toolbar {
+                ToolbarItem {
                     Button {
-                        model.selected = install
+                        model.refresh()
+                        model.checkPermissions()
+                        model.checkLatest()
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: model.selected == install ? "largecircle.fill.circle" : "circle")
-                                .foregroundStyle(Color.accentColor)
-                            Text(install.isPatched ? "Steam（已安裝修正）" : "Steam")
-                            Text(install.url.path).foregroundStyle(.secondary)
-                        }
-                        .font(.system(size: 14, design: .monospaced))
-                        .contentShape(Rectangle())
+                        Label("重新整理", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.plain)
+                    .help("重新檢查狀態與權限")
                 }
-                Button("其他位置…") { model.addCustomLocation() }
-                    .buttonStyle(.link)
-                    .font(.system(size: 12, design: .monospaced))
-            }
-
-            VersionPanel(model: model)
-
-            HStack(spacing: 14) {
-                let patched = model.selected?.isPatched ?? false
-                let hasTarget = model.selected != nil && !model.busy
-                ActionButton(title: "安裝", color: .installGreen, enabled: hasTarget && !patched) {
-                    model.run(.install)
-                }
-                ActionButton(title: "重新安裝 / 修復", color: .repairBlue, enabled: hasTarget && patched) {
-                    model.run(.install)
-                }
-                ActionButton(title: "解除安裝", color: .uninstallRed,
-                             enabled: hasTarget && (patched || model.fixInstalled)) {
-                    model.run(.uninstall)
-                }
-            }
-
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    StatusRow(ok: model.clientDownloaded,
-                              text: model.clientDownloaded ? "Steam 用戶端已下載" : "Steam 用戶端尚未下載：請先開一次 Steam 並登入")
-                    StatusRow(ok: model.fixInstalled, text: model.fixInstalled ? "修正檔已安裝" : "修正檔未安裝")
-                    if model.steamRunning {
-                        StatusRow(ok: false, text: "Steam 執行中：安裝／解除後要重開 Steam 才生效")
-                    }
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 6) {
-                    if model.steamRunning {
-                        Button("重新啟動 Steam") { model.restartSteam() }
-                            .disabled(model.busy)
-                    }
-                    if model.needsPermission {
-                        Button("開啟「App 管理」設定") { NSWorkspace.shared.open(appManagementSettingsURL) }
-                    }
-                    Button("顯示紀錄檔") {
-                        NSWorkspace.shared.activateFileViewerSelecting([Paths.log])
-                    }
-                    .buttonStyle(.link)
-                }
-            }
-
-            if model.needsPermission {
-                Text("需要「系統設定 → 隱私權與安全性 → App 管理」允許本安裝程式，開啟後請重開安裝程式再試一次。")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.orange)
-            }
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(model.log.isEmpty ? "執行紀錄會顯示在這裡。" : model.log)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(model.log.isEmpty ? .secondary : .primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(10)
-                    Color.clear.frame(height: 1).id("bottom")
-                }
-                .background(Color.panel, in: RoundedRectangle(cornerRadius: 6))
-                .onChange(of: model.log) { proxy.scrollTo("bottom") }
             }
         }
-        .padding(28)
-        .frame(minWidth: 760, minHeight: 600)
-        .background(Color.background)
-        .preferredColorScheme(.dark)
+        .frame(minWidth: 820, minHeight: 640)
     }
 }
 
@@ -607,7 +785,7 @@ struct InstallerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("SteamInputMac Installer") {
+        WindowGroup("SteamInputMac") {
             ContentView()
         }
         .windowResizability(.contentMinSize)
