@@ -36,6 +36,16 @@ static BOOL fixAvailable(void) {
     return fixDylibPath[0] && access(fixDylibPath, R_OK) == 0;
 }
 
+/// 從自己的 DYLD_INSERT_LIBRARIES 拿掉 SteamInputMac，保留其他人的（例如 NotProton）。
+static void removeFixFromEnv(void) {
+    const char *value = getenv("DYLD_INSERT_LIBRARIES");
+    if (!value) return;
+    NSMutableArray *libs = [[@(value) componentsSeparatedByString:@":"] mutableCopy];
+    [libs removeObject:@(fixDylibPath)];
+    if (libs.count) setenv("DYLD_INSERT_LIBRARIES", [libs componentsJoinedByString:@":"].UTF8String, 1);
+    else unsetenv("DYLD_INSERT_LIBRARIES");
+}
+
 /// 回傳加上 SteamInputMac 的新 envp（呼叫端負責 free），不需要時回傳 NULL。
 static char **envWithFix(const char *path, char *const envp[]) {
     if (!envp || !isGameLaunch(envp) || !fixAvailable()) return NULL;
@@ -153,7 +163,7 @@ void installSpawnInjection(void) {
     if (!isSteamClient) return;
 
     // Steam 自己的子程序（Steam Helper 等）不需要這個 dylib；遊戲由上面的 hook 另外加。
-    unsetenv("DYLD_INSERT_LIBRARIES");
+    removeFixFromEnv();
     swizzle(@selector(launchApplicationAtURL:options:configuration:error:), (IMP)hookedLaunchApp, (IMP *)&originalLaunchApp);
     swizzle(@selector(openApplicationAtURL:configuration:completionHandler:), (IMP)hookedOpenApp, (IMP *)&originalOpenApp);
     fixLog(@"已注入 Steam 用戶端，之後啟動的遊戲都會自動套用");

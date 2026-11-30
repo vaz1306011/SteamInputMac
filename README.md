@@ -73,6 +73,8 @@ dylib 直接對 Steam Controller 送震動（output report `0x80`，協定參考
 
 - Valve 啟動器有 hardened runtime 會清掉 `DYLD_*`，wrapper 改為直接 `exec` 沒有 hardened runtime
   的 Steam 用戶端（`Steam.AppBundle/.../steam_osx`），並帶上 dylib；不會多出背景程序。
+- 可與 NotProton 並存：wrapper 是原生執行檔（shell 腳本在 NotProton 加上 `DYLD_INSERT_LIBRARIES` 後
+  會被系統砍掉，Steam 打不開），並保留既有的 `DYLD_INSERT_LIBRARIES`。
 - dylib 在 Steam 用戶端內只負責轉交：攔截 NSWorkspace 啟動遊戲，把 dylib 加進遊戲的
   `DYLD_INSERT_LIBRARIES`（與 Steam 內嵌介面並存）；不改 Steam 自己的 HID。
 - Steam 已在執行、或用戶端尚未下載時，wrapper 交回 Valve 啟動器處理。

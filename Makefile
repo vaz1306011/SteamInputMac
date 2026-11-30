@@ -9,7 +9,7 @@ SIGN_ID ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk -F
 SIGN_ID := $(if $(SIGN_ID),$(SIGN_ID),-)
 
 FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m
-INSTALLER_RESOURCES := Sources/steam-patch/patch.sh Sources/steam-patch/steam_osx Sources/dylib/launch.sh
+INSTALLER_RESOURCES := Sources/steam-patch/patch.sh build/steam_osx Sources/dylib/launch.sh
 
 all: build/gcprobe build/rumbletest installer
 
@@ -29,6 +29,12 @@ build/libSteamInputMac.dylib: $(FIX_SOURCES) Sources/dylib/rumble.h
 		-framework Foundation -framework AppKit -framework IOKit $(FIX_SOURCES) -o $@
 	codesign -s - -f $@
 
+# Steam.app 的替代主程式，不能開 hardened runtime
+build/steam_osx: Sources/steam-patch/steam_osx.c
+	@mkdir -p build
+	$(CLANG) -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -framework CoreFoundation $< -o $@
+	codesign -s - -f $@
+
 build/SteamInputMacInstaller: Sources/installer/InstallerApp.swift
 	@mkdir -p build
 	$(SWIFTC) -O -parse-as-library -target arm64-apple-macos14.0 $< -o $@-arm64
@@ -36,7 +42,7 @@ build/SteamInputMacInstaller: Sources/installer/InstallerApp.swift
 	lipo -create $@-arm64 $@-x86_64 -output $@
 
 # 圖形安裝程式：內附 dylib、wrapper 與安裝腳本，使用者不需要 Xcode
-installer: build/SteamInputMacInstaller build/libSteamInputMac.dylib Sources/installer/Info.plist $(INSTALLER_RESOURCES)
+installer: build/SteamInputMacInstaller build/libSteamInputMac.dylib build/steam_osx Sources/installer/Info.plist $(INSTALLER_RESOURCES)
 	@mkdir -p "$(INSTALLER)/Contents/MacOS" "$(INSTALLER)/Contents/Resources"
 	cp build/SteamInputMacInstaller "$(INSTALLER)/Contents/MacOS/"
 	cp Sources/installer/Info.plist "$(INSTALLER)/Contents/"
