@@ -432,6 +432,11 @@ final class InstallerModel: ObservableObject {
         if releaseToDownload != nil { installLatest() } else { run(.install) }
     }
 
+    var isCheckingLatest: Bool {
+        if case .checking = latest { return true }
+        return false
+    }
+
     func checkLatest() {
         latest = .checking
         Task {
@@ -706,7 +711,15 @@ struct StatusPage: View {
         let version = model.installedVersion ?? "版本不明"
         if !patched { return "Steam 已還原，需要重新安裝。" }
         if model.installIsUpdate { return "已安裝 (\(version))，可更新到 \(model.installVersion)。" }
-        return "已安裝 (\(version))"
+        // 啟動時會自動檢查一次，結果直接顯示；「檢查更新」按鈕可再查一次
+        switch model.latest {
+        case .checking: return "已安裝 (\(version))，正在檢查更新…"
+        case .found(let r) where versionComponents(bundledVersion) == nil:
+            // 本機編譯的安裝程式不會自動更新，只告知 GitHub 上的最新版
+            return "已安裝 (\(version))，GitHub 最新版為 \(r.version)。"
+        case .found: return "已安裝 (\(version))，已是最新版。"
+        case .failed(let message): return "已安裝 (\(version))，檢查更新失敗：\(message)"
+        }
     }
 
     var steamSection: some View {
@@ -743,6 +756,9 @@ struct StatusPage: View {
                     Button("更新") { model.install() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canAct)
+                } else {
+                    Button(model.isCheckingLatest ? "檢查中…" : "檢查更新") { model.checkLatest() }
+                        .disabled(model.isCheckingLatest || model.busy)
                 }
             }
 
