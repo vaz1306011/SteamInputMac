@@ -34,7 +34,7 @@
 
 ```bash
 make installer   # 產生 build/SteamInputMac Installer.app
-make dmg         # 打包成 build/SteamInputMac-dev.dmg
+make dmg         # 打包成 build/SteamInputMac-<版本>.dmg
 make install     # 指令列安裝（同安裝程式的「安裝」）
 make uninstall   # 指令列解除安裝
 make status
