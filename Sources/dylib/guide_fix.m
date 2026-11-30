@@ -5,8 +5,9 @@
 // Valve 原版不注入也一樣，是 Steam 自己的問題。
 // → 在 Steam 用戶端收到 Steam Controller 2 的 report 前，logo 按住太短、期間也沒有其他輸入就放開時，
 //   讓 Steam 看到的 logo 繼續按著再放開。拉長期間一有其他輸入就立刻放開，不會變成組合鍵。
-// 拉長的長度依前景而定，實測找出的最小值：Big Picture、Steam 視窗 kMinHoldMs（130ms 偶爾失敗、160ms 只有
-// Steam 剛開的第一下失敗），前景是 Steam 遊戲 kMinHoldInGameMs（Steam 還要載入遊戲自己的設定：240ms 有四成失敗、280ms 全部成功）。
+// 拉長的長度依前景而定。Steam 切換組合鍵設定的時間會浮動，實測：Big Picture、Steam 視窗 160ms 約兩成失敗，
+// 設定寫入約在按下後 210–240ms → kMinHoldMs；前景是 Steam 遊戲時 Steam 還要載入遊戲自己的設定，
+// 240ms 有四成失敗、280ms 全部成功，但切換最慢看過 302ms → kMinHoldInGameMs。
 // ~/.local/share/steaminputmac/disable-guide 存在時停用。
 //
 // report 格式參考 SDL3 src/joystick/hidapi/SDL_hidapi_steam_triton.c：0x42（有線）／0x45（BLE）／0x47
@@ -25,8 +26,8 @@ static const uint32_t kLogoMask = 0x00010000;
 // 觸碰感應（搖桿、觸控板、握把被手指碰到）不算輸入：按 logo 時手指常常碰著
 static const uint32_t kTouchMask = 0x00100000 | 0x00200000 | 0x01000000 | 0x02000000 | 0x10000000 | 0x20000000;
 static const int kStickDeadzone = 4000;     // 靜止時雜訊約 ±1000，彈回中心的過衝約 2500
-static const double kMinHoldMs = 160;          // Big Picture、Steam 視窗
-static const double kMinHoldInGameMs = 280;    // 前景是 Steam 開的遊戲
+static const double kMinHoldMs = 250;          // Big Picture、Steam 視窗
+static const double kMinHoldInGameMs = 320;    // 前景是 Steam 開的遊戲
 static const double kStallMs = 100;            // 拉長到期後這麼久都沒有新 report，就自己補送放開
 enum { kMaxReport = 64 };
 
@@ -69,8 +70,8 @@ static void callSteam(GuideState *st, IOReturn result, void *sender, IOHIDReport
     if (callback) callback(context, result, sender, type, reportID, report, length);
 }
 
-static void logStretch(double heldMs, double stretchedMs, const char *how) {
-    fixLog(@"logo 鍵：只按住 %.0f ms，拉長到 %.0f ms 才放開（%s），免得 Steam 當成組合鍵", heldMs, stretchedMs, how);
+static void logStretch(double heldMs, double stretchedMs, NSString *how) {
+    fixLog(@"logo 鍵：只按住 %.0f ms，拉長到 %.0f ms 才放開（%@），免得 Steam 當成組合鍵", heldMs, stretchedMs, how);
 }
 
 static void stallTimerFired(CFRunLoopTimerRef timer, void *info);
@@ -96,7 +97,7 @@ static void applyGuideFix(GuideState *st, uint8_t *report, CFIndex length) {
 
     BOOL emit = logoDown;
     double stretchedMs = 0;
-    const char *how = NULL;
+    NSString *how = nil;
     switch (st->state) {
     case kIdle:
         if (pressed) {
@@ -146,15 +147,15 @@ static void applyGuideFix(GuideState *st, uint8_t *report, CFIndex length) {
             st->lastLogoDown = NO;
             emit = NO;
             stretchedMs = now - st->pressedAt;
-            how = "又按了一次";
+            how = @"又按了一次";
         } else if (others != st->buttonsAtPress || active) {
             st->state = kIdle;
             stretchedMs = now - st->pressedAt;
-            how = "有其他輸入";
+            how = @"有其他輸入";
         } else if (now - st->pressedAt >= st->minHoldMs) {
             st->state = kIdle;
             stretchedMs = now - st->pressedAt;
-            how = "到時間";
+            how = @"到時間";
         } else {
             emit = YES;
         }
@@ -196,7 +197,7 @@ static void stallTimerFired(CFRunLoopTimerRef timer, void *info) {
     memcpy(&buttons, report + 2, 4);
     buttons &= ~kLogoMask;
     memcpy(report + 2, &buttons, 4);
-    logStretch(st->heldMs, nowMs() - st->pressedAt, "手柄沒再送資料，補送放開");
+    logStretch(st->heldMs, nowMs() - st->pressedAt, @"手柄沒再送資料，補送放開");
     callSteam(st, kIOReturnSuccess, st->lastSender, st->lastType, st->lastReportID, report, st->lastLength);
 }
 

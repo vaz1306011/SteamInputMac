@@ -105,8 +105,8 @@ dylib 在 Steam 用戶端裡裝主動式 event tap（HID 層，在系統快速�
 Steam 按下 logo 時要先切到組合鍵設定，看到放開時才判斷是單按還是組合鍵；還沒切完就放開會判斷錯。
 比對 Steam 收到的 report，按住期間其他輸入都是靜止的，差別只在按住多久。
 dylib 在 Steam 用戶端收到 Steam Controller 2 的 report 前，logo 按住太短、期間沒有其他輸入就放開時，
-讓 Steam 看到的 logo 繼續按著再放開：Big Picture、Steam 視窗拉長到 160ms，前景是 Steam 遊戲時拉長到 280ms
-（遊戲裡 Steam 還要載入遊戲自己的設定），都是實測不失靈的最小值。連點兩下時兩下各自交給 Steam；
+讓 Steam 看到的 logo 繼續按著再放開：Big Picture、Steam 視窗拉長到 250ms，前景是 Steam 遊戲時拉長到 320ms
+（遊戲裡 Steam 還要載入遊戲自己的設定）。Steam 切換的時間會浮動，比實測切換時間多留一點餘裕。連點兩下時兩下各自交給 Steam；
 拉長中手柄沒再送資料（斷線、休眠）時，會自己補送放開，logo 不會卡著。
 拉長期間一有其他輸入就立刻放開，按住 logo 再操作的組合鍵照常運作。
 代價是快速點擊時介面晚一點出現。建立 `~/.local/share/steaminputmac/disable-guide` 後重開 Steam 可停用。
