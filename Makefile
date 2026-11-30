@@ -8,7 +8,7 @@ VERSION ?= dev
 SIGN_ID ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/{print $$2; exit}')
 SIGN_ID := $(if $(SIGN_ID),$(SIGN_ID),-)
 
-FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m
+FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m Sources/dylib/fkey_fix.m
 INSTALLER_RESOURCES := Sources/steam-patch/patch.sh build/steam_osx Sources/dylib/launch.sh
 
 all: build/gcprobe build/rumbletest installer
@@ -26,7 +26,7 @@ build/rumbletest: Sources/rumbletest/main.swift
 build/libSteamInputMac.dylib: $(FIX_SOURCES) Sources/dylib/rumble.h
 	@mkdir -p build
 	$(CLANG) -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -fobjc-arc -dynamiclib -O2 \
-		-framework Foundation -framework AppKit -framework IOKit $(FIX_SOURCES) -o $@
+		-framework Foundation -framework AppKit -framework IOKit -framework ApplicationServices $(FIX_SOURCES) -o $@
 	codesign -s - -f $@
 
 # Steam.app 的替代主程式，不能開 hardened runtime

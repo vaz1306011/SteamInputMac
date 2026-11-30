@@ -78,6 +78,13 @@ dylib 直接對 Steam Controller 送震動（output report `0x80`，協定參考
 
 `make build/rumbletest && ./build/rumbletest` 可直接讓手柄震動，確認協定可用。
 
+### 對應到 F 鍵的按鍵沒反應
+
+Steam Input 把按鍵對應成鍵盤時，Steam 用戶端用 `CGEventPost` 送出按鍵，事件會先經過系統快速鍵：
+F11 預設是「顯示桌面」，按下去畫面跑掉、遊戲收不到；自訂在 F 鍵上的快速鍵也一樣。
+dylib 在 Steam 用戶端裡把 F1–F20 改用 `CGEventPostToPid` 直接送給最前面的 App（Steam 自己在前面時照舊），
+並補上實體鍵盤 F 鍵會帶的 fn 旗標；放開時送給按下時的同一個 App，避免按鍵卡住。
+
 ### 怎麼讓所有遊戲自動套用
 
 安裝時會把 Steam.app 完整備份到 `~/.local/share/steaminputmac/Steam.app.orig`，
