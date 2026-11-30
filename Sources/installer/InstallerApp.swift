@@ -429,9 +429,25 @@ final class InstallerModel: ObservableObject {
         return isNewer(installVersion, than: installed)
     }
 
+    /// GitHub 最新版比目前安裝的新：本機編譯的安裝程式也能直接更新到它
+    var updateRelease: Release? {
+        guard fixInstalled, let r = latestRelease, versionComponents(r.version) != nil else { return nil }
+        guard let installed = installedVersion else { return r }
+        // 裝的是本機編譯版（例如 1.1.3-7-g…）時無法比較，不提示更新
+        guard versionComponents(installed) != nil, isNewer(r.version, than: installed) else { return nil }
+        return r
+    }
+
+    /// 按「更新」會裝的版本，nil 表示沒有可更新的版本
+    var updateVersion: String? { updateRelease?.version ?? (installIsUpdate ? installVersion : nil) }
+
+    func update() {
+        if let r = updateRelease { installLatest(r) } else { install() }
+    }
+
     /// 安裝／重新安裝：GitHub 有較新版本就下載它，否則（或下載失敗時）用安裝程式內附的檔案
     func install() {
-        if releaseToDownload != nil { installLatest() } else { run(.install) }
+        if let r = releaseToDownload { installLatest(r) } else { run(.install) }
     }
 
     var isCheckingLatest: Bool {
@@ -457,8 +473,7 @@ final class InstallerModel: ObservableObject {
     }
 
     /// 下載最新版並安裝，不需要重新下載安裝程式
-    private func installLatest() {
-        guard let release = latestRelease else { return }
+    private func installLatest(_ release: Release) {
         busy = true
         notice = nil
         append("▶︎ 取得最新版 \(release.version)")
@@ -713,12 +728,12 @@ struct StatusPage: View {
         if !model.fixInstalled { return "尚未安裝。" }
         let version = model.installedVersion ?? "版本不明"
         if !patched { return "Steam 已還原，需要重新安裝。" }
-        if model.installIsUpdate { return "已安裝 (\(version))，可更新到 \(model.installVersion)。" }
+        if let new = model.updateVersion { return "已安裝 (\(version))，可更新到 \(new)。" }
         // 啟動時會自動檢查一次，結果直接顯示；「檢查更新」按鈕可再查一次
         switch model.latest {
         case .checking: return "已安裝 (\(version))，正在檢查更新…"
-        case .found(let r) where versionComponents(bundledVersion) == nil:
-            // 本機編譯的安裝程式不會自動更新，只告知 GitHub 上的最新版
+        case .found(let r) where versionComponents(version) == nil:
+            // 裝的是本機編譯版，無法比較新舊，只告知 GitHub 上的最新版
             return "已安裝 (\(version))，GitHub 最新版為 \(r.version)。"
         case .found: return "已安裝 (\(version))，已是最新版。"
         case .failed(let message): return "已安裝 (\(version))，檢查更新失敗：\(message)"
@@ -755,8 +770,8 @@ struct StatusPage: View {
                     Button("安裝") { model.install() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canAct)
-                } else if model.installIsUpdate {
-                    Button("更新") { model.install() }
+                } else if model.updateVersion != nil {
+                    Button("更新") { model.update() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canAct)
                 } else {
