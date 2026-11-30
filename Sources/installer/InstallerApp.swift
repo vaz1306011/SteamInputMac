@@ -266,7 +266,6 @@ final class InstallerModel: ObservableObject {
     @Published var selected: SteamInstall?
     @Published var log = ""
     @Published var busy = false
-    @Published var steamRunning = false
     @Published var fixInstalled = false
     @Published var clientDownloaded = false
     @Published var appManagement: AppManagementAccess = .unknown
@@ -318,7 +317,6 @@ final class InstallerModel: ObservableObject {
         } else {
             selected = installs.first
         }
-        steamRunning = steamIsRunning
         fixInstalled = Paths.fixInstalled
         clientDownloaded = Paths.clientDownloaded
         installedVersion = Paths.installedVersion
@@ -404,7 +402,18 @@ final class InstallerModel: ObservableObject {
     }
 
     /// dir 為 nil 時用安裝程式內附的檔案；version 會記錄成安裝的版本
+    /// 修改 Steam.app 要重開 Steam 才會套用，所以先結束 Steam 再執行（不自動重開）
     func run(_ action: Action, from dir: URL? = nil, version: String? = nil) {
+        busy = true
+        notice = nil
+        Task {
+            let quit = await quitSteam()
+            busy = false
+            if quit { startPatch(action, from: dir, version: version) }
+        }
+    }
+
+    private func startPatch(_ action: Action, from dir: URL?, version: String?) {
         let script = dir?.appendingPathComponent("patch.sh") ?? Bundle.main.url(forResource: "patch", withExtension: "sh")
         guard let target = selected, let script, FileManager.default.fileExists(atPath: script.path) else {
             append("⚠️ 找不到安裝腳本，請重新下載安裝程式。")
@@ -455,35 +464,34 @@ final class InstallerModel: ObservableObject {
         }
     }
 
-    func restartSteam() {
-        guard let target = selected else { return }
-        busy = true
-        append("▶︎ 重新啟動 Steam")
+    /// 結束 Steam；沒在執行就直接回傳。結束不了時顯示失敗並回傳 false
+    private func quitSteam() async -> Bool {
+        guard steamIsRunning else { return true }
+        append("▶︎ 結束 Steam")
         for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == steamBundleID {
             app.terminate()
         }
-        Task {
-            for _ in 0..<60 where steamIsRunning {
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-            if steamIsRunning {
-                append("❌ Steam 沒有結束，請手動結束後再開。")
-                notice = Notice(ok: false, detail: "Steam 沒有結束，請手動結束後再開。")
-            } else {
-                _ = try? await NSWorkspace.shared.openApplication(at: target.url, configuration: .init())
-                append("✅ 已重新開啟 Steam")
-                notice = Notice(ok: true, detail: "Steam 已重新啟動。")
-            }
-            busy = false
-            refresh()
+        for _ in 0..<60 where steamIsRunning {
+            try? await Task.sleep(for: .milliseconds(500))
         }
+        guard !steamIsRunning else {
+            append("❌ Steam 沒有結束")
+            notice = Notice(ok: false, detail: "Steam 沒有結束，請手動結束後再試。")
+            return false
+        }
+        return true
     }
 
     /// 清除 Steam 的「輸入監控」授權，讓 macOS 下次 Steam 開手柄時重新詢問
     func resetInputMonitoring() {
         let bundleID = selected.flatMap { Bundle(url: $0.url)?.bundleIdentifier } ?? steamBundleID
-        append("▶︎ 重設 Steam 的輸入監控權限")
+        busy = true
+        notice = nil
         Task {
+            defer { busy = false }
+            // 授權在 Steam 下次開啟時才會重新詢問
+            guard await quitSteam() else { return }
+            append("▶︎ 重設 Steam 的輸入監控權限")
             do {
                 try await runCommand("/usr/bin/tccutil", ["reset", "ListenEvent", bundleID])
                 try? FileManager.default.removeItem(at: Paths.inputMonitoring)
@@ -641,14 +649,6 @@ struct StatusPage: View {
 
             if !model.clientDownloaded {
                 ItemRow(dot: .warning, title: "Steam 用戶端", detail: "尚未下載，請先開啟 Steam 並登入一次。")
-            }
-
-            // 只有 Steam 執行中才需要提醒重開
-            if model.steamRunning {
-                ItemRow(title: "重新啟動 Steam", detail: "Steam 正在執行，重新啟動後才會套用變更。") {
-                    Button("重新啟動") { model.restartSteam() }
-                        .disabled(model.busy || model.selected == nil)
-                }
             }
         }
     }
