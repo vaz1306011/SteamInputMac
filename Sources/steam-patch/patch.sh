@@ -71,6 +71,14 @@ resign() {
     codesign -f -s - "$STEAM_APP" 2>/dev/null
 }
 
+# 解除安裝時重簽整個 bundle；失敗（例如其他工具放了沒簽章的檔案）時只警告，仍把解除安裝做完
+resign_bundle() {
+    local error
+    if ! error="$(codesign -f -s - "$STEAM_APP" 2>&1)"; then
+        echo "警告：重新簽章 Steam.app 失敗，Steam 可能無法開啟，可重新安裝 Steam 修復：$error" >&2
+    fi
+}
+
 # 舊版（steamac-controller）裝在別的路徑，搬過來，原版 Steam.app 備份才不會遺失
 migrate_old_install() {
     local old="$HOME/.local/share/steamac-controller"
@@ -150,7 +158,7 @@ uninstall)
             # 只換回 Valve 啟動器，保留其他工具的修改；維持 ad-hoc 簽章（不含 hardened runtime），
             # 它們放在 LSEnvironment 的 DYLD_INSERT_LIBRARIES 才不會被清掉
             mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
-            codesign -f -s - "$STEAM_APP" 2>/dev/null
+            resign_bundle
             kept_backup=1
             echo "偵測到其他工具（例如 NotProton）修改過 Steam.app，已只換回 Valve 啟動器並保留這些修改。"
         elif [[ -d "$BACKUP" ]]; then
@@ -164,7 +172,7 @@ uninstall)
         else
             # 沒有備份：手動換回 Valve 啟動器，只能用 ad-hoc 簽章
             mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
-            codesign -f -s - "$STEAM_APP" 2>/dev/null
+            resign_bundle
             echo "找不到備份，已手動還原 Steam.app（簽章為 ad-hoc，重新安裝 Steam 可恢復 Valve 簽章）。"
         fi
     else
