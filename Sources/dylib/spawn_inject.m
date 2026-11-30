@@ -41,13 +41,29 @@ static BOOL listHas(const char *list, const char *lib) {
     return NO;
 }
 
-/// 系統程式（/bin/sh 等）帶著 DYLD_INSERT_LIBRARIES 啟動會被以 Launch Constraint Violation 砍掉。
-static BOOL isSystemBinary(const char *path) {
+static BOOL hasSystemPrefix(const char *path) {
     static const char *const prefixes[] = { "/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/" };
-    for (size_t i = 0; path && i < sizeof(prefixes) / sizeof(*prefixes); i++) {
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); i++) {
         if (strncmp(path, prefixes[i], strlen(prefixes[i])) == 0) return YES;
     }
     return NO;
+}
+
+/// 系統程式（/bin/sh 等）帶著 DYLD_INSERT_LIBRARIES 啟動會被以 Launch Constraint Violation 砍掉。
+/// posix_spawnp 給的可能只是檔名（例如 "sh"），照 PATH 找出實際會執行的檔案再判斷。
+static BOOL isSystemBinary(const char *path) {
+    if (!path || !*path) return NO;
+    if (strchr(path, '/')) return hasSystemPrefix(path);
+    const char *search = getenv("PATH");
+    char *dirs = strdup(search && *search ? search : "/usr/bin:/bin:/usr/sbin:/sbin"), *rest = dirs, *dir;
+    BOOL result = NO;
+    while ((dir = strsep(&rest, ":"))) {
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", *dir ? dir : ".", path);
+        if (access(full, X_OK) == 0) { result = hasSystemPrefix(full); break; }
+    }
+    free(dirs);
+    return result;
 }
 
 /// dylib 還在才注入：解除安裝後若 Steam 仍在修正模式執行，DYLD_INSERT_LIBRARIES 指向不存在的檔案會讓遊戲無法啟動。
