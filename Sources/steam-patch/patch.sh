@@ -48,6 +48,27 @@ modified_by_others() {
 kept_backup=0
 steam_running() { pgrep -x steam_osx >/dev/null; }
 
+# 已安裝的啟動器與這次要裝的是否相同。重簽 bundle 時簽章會寫進 steam_osx 本身，所以去掉兩邊的簽章再比
+launcher_unchanged() {
+    [[ -f "$MACOS/steam_osx" ]] || return 1
+    local tmp result=1
+    tmp="$(mktemp -d)"
+    cp "$SRC_DIR/steam_osx" "$tmp/new" && cp "$MACOS/steam_osx" "$tmp/old" \
+        && codesign --remove-signature "$tmp/new" 2>/dev/null && codesign --remove-signature "$tmp/old" 2>/dev/null \
+        && cmp -s "$tmp/new" "$tmp/old" && result=0
+    rm -rf "$tmp"
+    return $result
+}
+
+# 重新簽章會重設 Steam 的權限；Steam 開著時重設，它的主動式鍵盤 event tap（F 鍵修正）會失去權限卡住，
+# 全系統的鍵盤與滑鼠點擊都沒反應，直到 Steam 重新拿到權限。所以要重簽時 Steam 必須先結束。
+require_steam_quit() {
+    if steam_running; then
+        echo "Steam 正在執行。這次要重新簽章 Steam.app 並重設權限，Steam 開著時重設會讓鍵盤與點擊卡住，請先結束 Steam 再執行一次。" >&2
+        exit 6
+    fi
+}
+
 # 先複製到暫存檔再 rename：直接覆寫正在被 Steam／遊戲載入的 dylib 會讓它們當掉
 install_file() {
     local src="$1" dest="$2"
@@ -148,6 +169,8 @@ case "${1:-status}" in
 install)
     [[ -d "$STEAM_APP" ]] || { echo "找不到 $STEAM_APP，請先安裝 Steam。" >&2; exit 4; }
     check_writable
+    # 要重新簽章（第一次修補，或啟動器有變）時 Steam 必須先結束；只更新 dylib 則 Steam 開著也可以
+    if ! is_patched || ! launcher_unchanged; then require_steam_quit; fi
     mkdir -p "$DATA_DIR"
     install_file "$SRC_DIR/libSteamInputMac.dylib" "$DATA_DIR/libSteamInputMac.dylib"
     install_file "$SRC_DIR/launch.sh" "$DATA_DIR/launch.sh"
@@ -155,10 +178,14 @@ install)
     if [[ -n "$version" ]]; then echo "$version" > "$DATA_DIR/VERSION"; else rm -f "$DATA_DIR/VERSION"; fi
     echo "已安裝修正檔 ${version:-（版本不明）} 到 $DATA_DIR"
 
-    if is_patched; then
+    resigned=1
+    if is_patched && launcher_unchanged; then
+        resigned=0
+        echo "Steam.app 已是修補狀態，啟動器沒有變，不用重新簽章。"
+    elif is_patched; then
         install_file "$SRC_DIR/steam_osx" "$MACOS/steam_osx"
         resign
-        echo "Steam.app 已是修補狀態，已更新。"
+        echo "Steam.app 已是修補狀態，已更新啟動器。"
     else
         if [[ -d "$BACKUP" ]] && launcher_is_adhoc; then
             # 目前的 Steam.app 已不是 Valve 簽章（例如之前保留了 NotProton 的修改），沿用舊備份
@@ -173,13 +200,16 @@ install)
         resign
         echo "已修補 Steam.app。"
     fi
-    echo "已重設 Steam 的「輸入監控」與「輔助使用」權限；開 Steam 後若詢問，請都允許，否則藍牙手柄偵測不到、遊戲裡也不能控制。"
+    if (( resigned )); then
+        echo "已重設 Steam 的「輸入監控」與「輔助使用」權限；開 Steam 後若詢問，請都允許，否則藍牙手柄偵測不到、遊戲裡也不能控制。"
+    fi
     [[ -x "$CLIENT" ]] || echo "注意：Steam 還沒下載過用戶端，請先開一次 Steam 並登入，結束後再開才會生效。"
     if steam_running; then echo "Steam 正在執行，重開 Steam 後才會生效。"; fi
     ;;
 uninstall)
     if is_patched; then
         check_writable
+        require_steam_quit
         rm -f "$MACOS"/*.tmp.*  # 安裝中斷留下的暫存檔
         if modified_by_others; then
             # 只換回 Valve 啟動器，保留其他工具的修改；維持 ad-hoc 簽章（不含 hardened runtime），
