@@ -60,12 +60,21 @@ static void plistInserts(const char *here, char *out, size_t size) {
     if (url) CFRelease(url);
 }
 
+/// list（: 分隔）裡是否有完全等於 lib 的項目。
+static int listHas(const char *list, const char *lib) {
+    size_t len = strlen(lib);
+    for (const char *p = list; p; p = strchr(p, ':') ? strchr(p, ':') + 1 : NULL) {
+        if (strncmp(p, lib, len) == 0 && (p[len] == ':' || p[len] == '\0')) return 1;
+    }
+    return 0;
+}
+
 /// 把 libs（: 分隔）裡還存在、尚未列入的 dylib 接到 list 後面。
 static void appendInserts(char *list, size_t size, const char *libs) {
     if (!libs) return;
     char *copy = strdup(libs), *rest = copy, *lib;
     while ((lib = strsep(&rest, ":"))) {
-        if (!*lib || access(lib, R_OK) != 0 || strstr(list, lib)) continue;
+        if (!*lib || access(lib, R_OK) != 0 || listHas(list, lib)) continue;
         size_t used = strlen(list);
         snprintf(list + used, size - used, "%s%s", used ? ":" : "", lib);
     }

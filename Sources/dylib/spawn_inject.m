@@ -12,6 +12,7 @@ void fixLog(NSString *format, ...);
 
 static const char *const kInsertKey = "DYLD_INSERT_LIBRARIES=";
 static char fixDylibPath[PATH_MAX];
+extern BOOL isSteamClient;
 
 static BOOL envHas(char *const envp[], const char *prefix) {
     for (size_t i = 0; envp && envp[i]; i++) {
@@ -31,6 +32,24 @@ static BOOL isGameLaunch(char *const envp[]) {
     return NO;
 }
 
+/// list（: 分隔）裡是否有完全等於 lib 的項目；不能用子字串比對，否則路徑互相包含時會誤判。
+static BOOL listHas(const char *list, const char *lib) {
+    size_t len = strlen(lib);
+    for (const char *p = list; p; p = strchr(p, ':') ? strchr(p, ':') + 1 : NULL) {
+        if (strncmp(p, lib, len) == 0 && (p[len] == ':' || p[len] == '\0')) return YES;
+    }
+    return NO;
+}
+
+/// 系統程式（/bin/sh 等）帶著 DYLD_INSERT_LIBRARIES 啟動會被以 Launch Constraint Violation 砍掉。
+static BOOL isSystemBinary(const char *path) {
+    static const char *const prefixes[] = { "/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/" };
+    for (size_t i = 0; path && i < sizeof(prefixes) / sizeof(*prefixes); i++) {
+        if (strncmp(path, prefixes[i], strlen(prefixes[i])) == 0) return YES;
+    }
+    return NO;
+}
+
 /// dylib 還在才注入：解除安裝後若 Steam 仍在修正模式執行，DYLD_INSERT_LIBRARIES 指向不存在的檔案會讓遊戲無法啟動。
 static BOOL fixAvailable(void) {
     return fixDylibPath[0] && access(fixDylibPath, R_OK) == 0;
@@ -46,9 +65,24 @@ static void removeFixFromEnv(void) {
     else unsetenv("DYLD_INSERT_LIBRARIES");
 }
 
+/// 回傳拿掉 DYLD_INSERT_LIBRARIES 的新 envp（呼叫端負責 free），沒有這個變數時回傳 NULL。
+static char **envWithoutInserts(char *const envp[]) {
+    if (!envHas(envp, kInsertKey)) return NULL;
+    size_t count = 0;
+    while (envp[count]) count++;
+    char **result = calloc(count + 1, sizeof(char *));
+    for (size_t i = 0, j = 0; i < count; i++) {
+        if (strncmp(envp[i], kInsertKey, strlen(kInsertKey)) != 0) result[j++] = strdup(envp[i]);
+    }
+    return result;
+}
+
 /// 回傳加上 SteamInputMac 的新 envp（呼叫端負責 free），不需要時回傳 NULL。
+/// Steam 用戶端啟動系統程式時則拿掉 DYLD_INSERT_LIBRARIES（可能還留著其他工具的 dylib，例如 NotProton）。
 static char **envWithFix(const char *path, char *const envp[]) {
-    if (!envp || !isGameLaunch(envp) || !fixAvailable()) return NULL;
+    if (!envp) return NULL;
+    if (!isGameLaunch(envp)) return isSteamClient && isSystemBinary(path) ? envWithoutInserts(envp) : NULL;
+    if (!fixAvailable()) return NULL;
 
     size_t count = 0;
     while (envp[count]) count++;
@@ -57,7 +91,7 @@ static char **envWithFix(const char *path, char *const envp[]) {
     for (size_t i = 0; i < count; i++) {
         if (strncmp(envp[i], kInsertKey, strlen(kInsertKey)) == 0) {
             found = YES;
-            if (strstr(envp[i], fixDylibPath)) {
+            if (listHas(envp[i] + strlen(kInsertKey), fixDylibPath)) {
                 result[i] = strdup(envp[i]);
             } else {
                 asprintf(&result[i], "%s:%s", envp[i], fixDylibPath);
@@ -115,7 +149,7 @@ static NSDictionary *gameEnvWithFix(NSDictionary *env, NSURL *url) {
     if (!(env[@"SteamGameId"] || env[@"SteamAppId"]) || !fixAvailable()) return nil;
     NSString *fix = @(fixDylibPath);
     NSString *existing = env[@"DYLD_INSERT_LIBRARIES"];
-    if ([existing containsString:fix]) return nil;
+    if ([[existing componentsSeparatedByString:@":"] containsObject:fix]) return nil;
     NSMutableDictionary *newEnv = [env mutableCopy];
     newEnv[@"DYLD_INSERT_LIBRARIES"] = existing.length ? [existing stringByAppendingFormat:@":%@", fix] : fix;
     fixLog(@"Steam 啟動遊戲：%@，已加入 SteamInputMac", url.path);
