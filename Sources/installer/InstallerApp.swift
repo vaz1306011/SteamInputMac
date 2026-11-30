@@ -1,11 +1,15 @@
 // SteamInputMac Installer：圖形介面安裝／修復／解除安裝 SteamInputMac。
 // 實際動作交給 app 內附的 patch.sh，介面只負責偵測狀態與呼叫它。
 import AppKit
+import Security
+import SQLite3
 import SwiftUI
 
 let steamBundleID = "com.valvesoftware.steam"
 let appManagementSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles")!
 let inputMonitoringSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
+let accessibilitySettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+let fullDiskAccessSettingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
 let latestReleaseAPI = URL(string: "https://api.github.com/repos/vaz1306011/SteamInputMac/releases/latest")!
 let releasesPageURL = URL(string: "https://github.com/vaz1306011/SteamInputMac/releases")!
 /// patch.sh 安裝時需要的檔案（安裝程式 Resources 裡的內容）
@@ -30,8 +34,8 @@ enum Paths {
     static let log = home.appendingPathComponent("Library/Logs/SteamInputMac.log")
     static let downloads = home.appendingPathComponent("Library/Caches/SteamInputMac")
 
-    /// Steam 用戶端裡的 dylib 回報的「輸入監控」狀態：granted / denied / unknown
-    static let inputMonitoring = dataDir.appendingPathComponent("input-monitoring")
+    /// 系統的權限資料庫，「輸入監控」與「輔助使用」授權記在這裡；要有「完整磁碟取用權限」才讀得到
+    static let systemTCC = "/Library/Application Support/com.apple.TCC/TCC.db"
 
     static var fixInstalled: Bool {
         FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("libSteamInputMac.dylib").path)
@@ -230,22 +234,87 @@ func checkAppManagement(_ install: SteamInstall) -> AppManagementAccess {
     }
 }
 
-enum InputMonitoringAccess: String {
-    case granted, denied, unknown
+/// 沒有「完整磁碟取用權限」時打開系統 TCC.db 會得到 EPERM
+var hasFullDiskAccess: Bool {
+    let fd = open(Paths.systemTCC, O_RDONLY)
+    guard fd >= 0 else { return false }
+    close(fd)
+    return true
+}
 
-    static var current: InputMonitoringAccess? {
-        guard let text = try? String(contentsOf: Paths.inputMonitoring, encoding: .utf8) else { return nil }
-        return InputMonitoringAccess(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines))
+enum SteamAccess {
+    case granted, denied, unknown
+}
+
+/// Steam 需要的系統權限
+enum SteamPermission {
+    /// 輸入監控：開啟藍牙直連的手柄（它帶鍵盤介面）
+    case inputMonitoring
+    /// 輔助使用：建立虛擬手柄 GamePad-1，沒有時遊戲裡完全不能控制
+    case accessibility
+
+    /// 記在 TCC.db 的服務名稱。系統查的是「送出事件」（PostEvent），
+    /// 但在「輔助使用」列表手動加入時記成 Accessibility，兩者有一個允許就能用。
+    var services: [String] {
+        switch self {
+        case .inputMonitoring: return ["kTCCServiceListenEvent"]
+        case .accessibility: return ["kTCCServicePostEvent", "kTCCServiceAccessibility"]
+        }
     }
 }
 
-/// 重新開啟安裝程式：「App 管理」的授權要重開才生效
-func relaunchInstaller() {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/bin/sh")
-    process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", Bundle.main.bundlePath]
-    try? process.run()
-    NSApp.terminate(nil)
+/// 直接讀系統 TCC.db 裡 Steam 的授權，Steam 沒開也查得到。
+/// 讀不到（沒有完整磁碟取用權限）時回傳 nil。
+func readSteamAccess(_ install: SteamInstall?, _ permission: SteamPermission) -> SteamAccess? {
+    var db: OpaquePointer?
+    defer { sqlite3_close(db) }
+    guard sqlite3_open_v2(Paths.systemTCC, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
+    var results: [SteamAccess] = []
+    for service in permission.services {
+        guard let access = readTCCAccess(db, install: install, service: service) else { return nil }
+        results.append(access)
+    }
+    if results.contains(.granted) { return .granted }
+    return results.contains(.denied) ? .denied : .unknown
+}
+
+private func readTCCAccess(_ db: OpaquePointer?, install: SteamInstall?, service: String) -> SteamAccess? {
+    let bundleID = install.flatMap { Bundle(url: $0.url)?.bundleIdentifier } ?? steamBundleID
+    var stmt: OpaquePointer?
+    defer { sqlite3_finalize(stmt) }
+    let sql = "SELECT auth_value, csreq FROM access WHERE service = ? AND client = ? AND client_type = 0"
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    sqlite3_bind_text(stmt, 1, service, -1, transient)
+    sqlite3_bind_text(stmt, 2, bundleID, -1, transient)
+    switch sqlite3_step(stmt) {
+    case SQLITE_ROW: break
+    case SQLITE_DONE: return .unknown  // 沒有紀錄：還沒詢問過
+    default: return nil
+    }
+    // auth_value：0 拒絕、1 未知、2 允許、3 有限度
+    switch sqlite3_column_int(stmt, 0) {
+    case 2:
+        // 授權綁定當時的簽章；重新簽章後對不上，系統會當成拒絕
+        if let install, let blob = sqlite3_column_blob(stmt, 1) {
+            let csreq = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 1)))
+            if !codeSatisfies(install.url, requirement: csreq) { return .denied }
+        }
+        return .granted
+    case 1: return .unknown
+    default: return .denied
+    }
+}
+
+/// 檢查 app 目前的簽章符不符合 TCC 記下的簽章需求（只看簽章，不驗整個 bundle 的內容）
+func codeSatisfies(_ app: URL, requirement data: Data) -> Bool {
+    var requirement: SecRequirement?
+    var code: SecStaticCode?
+    guard SecRequirementCreateWithData(data as CFData, [], &requirement) == errSecSuccess, let requirement,
+          SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code
+    else { return true }
+    let flags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSDoNotValidateExecutable)
+    return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
 }
 
 var steamIsRunning: Bool {
@@ -269,7 +338,9 @@ final class InstallerModel: ObservableObject {
     @Published var fixInstalled = false
     @Published var clientDownloaded = false
     @Published var appManagement: AppManagementAccess = .unknown
-    @Published var inputMonitoring: InputMonitoringAccess?
+    @Published var fullDiskAccess = false
+    @Published var inputMonitoring: SteamAccess?
+    @Published var accessibility: SteamAccess?
     @Published var installedVersion: String?
     @Published var latest: LatestState = .checking
     /// 最近一次操作的結果，顯示在狀態頁最上面
@@ -304,7 +375,13 @@ final class InstallerModel: ObservableObject {
     func checkPermissions() {
         checkedTarget = selected?.id
         appManagement = selected.map(checkAppManagement) ?? .unknown
-        inputMonitoring = InputMonitoringAccess.current
+        checkSteamAccess()
+    }
+
+    func checkSteamAccess() {
+        fullDiskAccess = hasFullDiskAccess
+        inputMonitoring = fullDiskAccess ? readSteamAccess(selected, .inputMonitoring) : nil
+        accessibility = fullDiskAccess ? readSteamAccess(selected, .accessibility) : nil
     }
 
     func refresh() {
@@ -320,7 +397,7 @@ final class InstallerModel: ObservableObject {
         fixInstalled = Paths.fixInstalled
         clientDownloaded = Paths.clientDownloaded
         installedVersion = Paths.installedVersion
-        inputMonitoring = InputMonitoringAccess.current
+        checkSteamAccess()
         if !busy, selected?.id != checkedTarget { checkPermissions() }
     }
 
@@ -482,8 +559,8 @@ final class InstallerModel: ObservableObject {
         return true
     }
 
-    /// 清除 Steam 的「輸入監控」授權，讓 macOS 下次 Steam 開手柄時重新詢問
-    func resetInputMonitoring() {
+    /// 清除 Steam 的「輸入監控」與「輔助使用」授權，讓 macOS 下次 Steam 開啟時重新詢問
+    func resetSteamPermissions() {
         let bundleID = selected.flatMap { Bundle(url: $0.url)?.bundleIdentifier } ?? steamBundleID
         busy = true
         notice = nil
@@ -491,14 +568,15 @@ final class InstallerModel: ObservableObject {
             defer { busy = false }
             // 授權在 Steam 下次開啟時才會重新詢問
             guard await quitSteam() else { return }
-            append("▶︎ 重設 Steam 的輸入監控權限")
+            append("▶︎ 重設 Steam 的輸入監控與輔助使用權限")
             do {
-                try await runCommand("/usr/bin/tccutil", ["reset", "ListenEvent", bundleID])
-                try? FileManager.default.removeItem(at: Paths.inputMonitoring)
-                append("✅ 已重設輸入監控權限")
-                notice = Notice(ok: true, detail: "控制器權限已重設。")
+                for service in ["ListenEvent", "PostEvent", "Accessibility"] {
+                    try await runCommand("/usr/bin/tccutil", ["reset", service, bundleID])
+                }
+                append("✅ 已重設輸入監控與輔助使用權限")
+                notice = Notice(ok: true, detail: "控制器權限已重設，開 Steam 後請允許「輸入監控」與「輔助使用」。")
             } catch {
-                append("❌ 重設輸入監控權限失敗：\(error.localizedDescription)")
+                append("❌ 重設控制器權限失敗：\(error.localizedDescription)")
                 notice = Notice(ok: false, detail: "無法重設控制器權限。")
             }
             refresh()
@@ -673,43 +751,67 @@ struct StatusPage: View {
     var appManagementDetail: String {
         switch model.appManagement {
         case .granted: return "已允許。"
-        case .denied: return "未允許，無法修改 Steam。允許後請重新開啟。"
+        case .denied: return "未允許，無法修改 Steam。"
         case .noFilePermission: return "沒有寫入 Steam 的檔案權限。"
         case .unknown: return "無法確認。"
+        }
+    }
+
+    var accessibilityDetail: String {
+        switch model.accessibility {
+        case .granted: return "已允許。"
+        case .denied: return "Steam 未允許，無法建立虛擬手柄，遊戲裡不能控制。請在系統設定中打開 Steam。"
+        case .unknown: return "尚未詢問，Steam 開啟時會詢問。"
+        case nil: return model.fullDiskAccess ? "無法讀取權限資料。" : "需要完整磁碟取用權限才能檢查。"
         }
     }
 
     var inputMonitoringDetail: String {
         switch model.inputMonitoring {
         case .granted: return "已允許。"
-        case .denied: return "未允許，Steam 偵測不到藍牙手柄。"
+        case .denied: return "Steam 未允許，偵測不到藍牙手柄。請在系統設定中打開 Steam。"
         case .unknown: return "尚未詢問，Steam 連上手柄時會詢問。"
-        case nil: return model.fixInstalled ? "尚未取得，開啟 Steam 後顯示。" : "安裝後才會檢查。"
+        case nil: return model.fullDiskAccess ? "無法讀取權限資料。" : "需要完整磁碟取用權限才能檢查。"
         }
     }
 
-    var permissionsSection: some View {
-        Section("權限") {
+    @ViewBuilder var permissionsSection: some View {
+        Section("SteamInputMac 的權限") {
             ItemRow(dot: model.appManagement == .granted ? .ok : .error, title: "App 管理",
                     detail: appManagementDetail) {
                 if model.appManagement != .granted && model.appManagement != .noFilePermission {
                     Button("打開系統設定") { NSWorkspace.shared.open(appManagementSettingsURL) }
                 }
-                if model.appManagement == .denied {
-                    Button("重新開啟") { relaunchInstaller() }
-                }
             }
 
+            ItemRow(dot: model.fullDiskAccess ? .ok : .error, title: "完整磁碟取用",
+                    detail: model.fullDiskAccess ? "已允許。" : "未允許，無法檢查 Steam 的權限。") {
+                if !model.fullDiskAccess {
+                    Button("打開系統設定") { NSWorkspace.shared.open(fullDiskAccessSettingsURL) }
+                }
+            }
+        }
+
+        // 輸入監控與輔助使用是給 Steam 本體的，分開一區，避免使用者把它也給了 SteamInputMac
+        Section("Steam 的權限") {
             ItemRow(dot: model.inputMonitoring == .granted ? .ok : model.inputMonitoring == .denied ? .error
-                        : model.fixInstalled ? .warning : .inactive,
-                    title: "Steam 輸入監控", detail: inputMonitoringDetail) {
-                if model.inputMonitoring != .granted {
+                        : model.inputMonitoring == .unknown ? .warning : .inactive,
+                    title: "輸入監控", detail: inputMonitoringDetail) {
+                if model.inputMonitoring == .denied || model.inputMonitoring == .unknown {
                     Button("打開系統設定") { NSWorkspace.shared.open(inputMonitoringSettingsURL) }
                 }
             }
 
+            ItemRow(dot: model.accessibility == .granted ? .ok : model.accessibility == .denied ? .error
+                        : model.accessibility == .unknown ? .warning : .inactive,
+                    title: "輔助使用", detail: accessibilityDetail) {
+                if model.accessibility == .denied || model.accessibility == .unknown {
+                    Button("打開系統設定") { NSWorkspace.shared.open(accessibilitySettingsURL) }
+                }
+            }
+
             ItemRow(title: "控制器權限", detail: "清除 Steam 的控制器權限，讓 macOS 重新詢問授權。") {
-                Button("重設") { model.resetInputMonitoring() }
+                Button("重設") { model.resetSteamPermissions() }
                     .disabled(model.busy)
             }
         }
