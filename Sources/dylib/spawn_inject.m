@@ -9,6 +9,7 @@
 #import <unistd.h>
 
 void fixLog(NSString *format, ...);
+void watchGameWindow(const char *gameId);
 
 static const char *const kInsertKey = "DYLD_INSERT_LIBRARIES=";
 static char fixDylibPath[PATH_MAX];
@@ -114,6 +115,11 @@ static NSString *gameInsertList(NSString *existing) {
 static char **envWithFix(const char *path, char *const envp[]) {
     if (!envp) return NULL;
     if (!isGameLaunch(envp)) return isSteamClient && isSystemBinary(path) ? envWithoutInserts(envp) : NULL;
+    if (isSteamClient) {
+        for (size_t i = 0; envp[i]; i++) {
+            if (strncmp(envp[i], "SteamGameId=", 12) == 0) { watchGameWindow(envp[i] + 12); break; }
+        }
+    }
     if (!fixAvailable()) return NULL;
 
     size_t count = 0;

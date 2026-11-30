@@ -18,6 +18,7 @@
 #import "rumble.h"
 
 void installSpawnInjection(void);
+void installActivateFix(void);
 extern BOOL isSteamClient;  // 在 Steam 用戶端裡只負責把修正帶給遊戲，不改 HID
 
 static BOOL (*originalSupportsHIDDevice)(id, SEL, IOHIDDeviceRef);
@@ -350,6 +351,7 @@ static void installHook(void) {
     traceEnabled = getenv("STEAMINPUTMAC_TRACE") != NULL
         || [[NSFileManager defaultManager] fileExistsAtPath:traceFlag];
     installSpawnInjection();
+    installActivateFix();
     if (isSteamClient) return;
 
     loadSteamIgnoredDevices();   // 要在拿掉 045e:028e 之前讀，虛擬手柄另外由 isSteamVirtualGamepad 排除

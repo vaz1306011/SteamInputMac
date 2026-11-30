@@ -10,7 +10,7 @@ VERSION := $(if $(VERSION),$(VERSION),dev)
 SIGN_ID ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/{print $$2; exit}')
 SIGN_ID := $(if $(SIGN_ID),$(SIGN_ID),-)
 
-FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m Sources/dylib/fkey_fix.m
+FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m Sources/dylib/fkey_fix.m Sources/dylib/activate_fix.m
 INSTALLER_RESOURCES := Sources/steam-patch/patch.sh build/steam_osx Sources/dylib/launch.sh
 
 all: build/gcprobe build/rumbletest installer

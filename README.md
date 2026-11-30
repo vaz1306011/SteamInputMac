@@ -90,6 +90,18 @@ dylib 在 Steam 用戶端裡裝主動式 event tap（HID 層，在系統快速�
 分不出按鍵來自手柄還是實體鍵盤，所以遊戲在前景時實體鍵盤的 F 鍵也會直接送給遊戲；其他 App 在前景時照舊。
 需要 Steam 有「輔助使用」權限，沒有時 tap 建不起來，F 鍵照原本方式送出。
 
+### Big Picture 開遊戲、按「繼續」不會切到遊戲
+
+Steam 用 `NSRunningApplication` 把它自己 spawn 出來的程序叫到前景。遊戲經過 NotProton（Wine）等相容層時，
+那是沒有視窗的 `/bin/sh` 或 Wine 背景程序，真正有視窗的遊戲（例：`sekiro.exe`）已脫離成獨立程序，按了沒反應。
+dylib 在 Steam 用戶端裡遇到這種情況時，改找環境變數 `SteamGameId` 相同、有視窗的 App 叫到前景。
+macOS 14 起是協作式啟用，而 Big Picture 時在前景的是 Steam Helper，`steam_osx` 的 `activateWithOptions:` 一律失敗，
+所以改用 SkyLight 的 `_SLPSSetFrontProcessWithOptions`（AltTab 等視窗切換工具用的方式）直接把遊戲設為前景。
+遊戲剛開時也一樣：Steam 啟動遊戲後持續找同遊戲的視窗，出現時 Steam（含 Steam Helper）還在前景就切過去；
+已經切到其他 App 則不搶。
+Cmd-Tab 切回 Steam 時，被叫到前景的是 `steam_osx`，但 Big Picture 的視窗屬於 Steam Helper（不在 Cmd-Tab 清單裡），
+手柄要等滑鼠點一下才能操作；dylib 在 `steam_osx` 變成前景時，把前景交給有視窗的 Steam Helper。
+
 ### 怎麼讓所有遊戲自動套用
 
 安裝時會把 Steam.app 完整備份到 `~/.local/share/steaminputmac/Steam.app.orig`，
