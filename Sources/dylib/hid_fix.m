@@ -14,6 +14,7 @@
 #import <IOKit/hid/IOHIDLib.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <os/lock.h>
 #import "rumble.h"
 
 void installSpawnInjection(void);
@@ -41,13 +42,52 @@ static int intProperty(IOHIDDeviceRef device, CFStringRef key) {
     return result;
 }
 
-static BOOL isSteamVirtualGamepad(IOHIDDeviceRef device) {
+static BOOL checkSteamVirtualGamepad(IOHIDDeviceRef device) {
     CFTypeRef transport = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDTransportKey));
     BOOL isVirtual = transport && CFGetTypeID(transport) == CFStringGetTypeID()
         && CFStringCompare(transport, CFSTR("Virtual"), 0) == kCFCompareEqualTo;
     return isVirtual
         && intProperty(device, CFSTR(kIOHIDVendorIDKey)) == 0x045E
         && intProperty(device, CFSTR(kIOHIDProductIDKey)) == 0x028E;
+}
+
+// 每次 SetReport／SetValue／GetProperty 都要判斷，快取結果省下 3 次屬性查詢。
+// 快取會 retain 裝置，指標不會被其他裝置重用而誤判；手柄數量很少，留著不釋放。
+static CFMutableDictionaryRef virtualGamepadCache;
+static os_unfair_lock virtualGamepadLock = OS_UNFAIR_LOCK_INIT;
+
+static BOOL isSteamVirtualGamepad(IOHIDDeviceRef device) {
+    if (!device) return NO;
+    os_unfair_lock_lock(&virtualGamepadLock);
+    if (!virtualGamepadCache) {
+        virtualGamepadCache = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
+    }
+    const void *cached = NULL;
+    BOOL hit = CFDictionaryGetValueIfPresent(virtualGamepadCache, device, &cached);
+    os_unfair_lock_unlock(&virtualGamepadLock);
+    if (hit) return cached != NULL;
+
+    BOOL result = checkSteamVirtualGamepad(device);   // 不在鎖內查屬性，避免卡住其他執行緒
+    os_unfair_lock_lock(&virtualGamepadLock);
+    CFDictionarySetValue(virtualGamepadCache, device, result ? (const void *)1 : NULL);
+    os_unfair_lock_unlock(&virtualGamepadLock);
+    return result;
+}
+
+// 高頻路徑（遊戲可能每幀呼叫）上的訊息：沒開追蹤時同一種訊息只記第一次，避免每幀寫檔。
+// key 用小整數的 NSNumber（tagged pointer，不配置記憶體）。
+enum { kLogProduct = 1, kLogSetValue, kLogSetReport, kLogSetReportWithCallback };
+static NSMutableSet<NSNumber *> *loggedOnce;
+static os_unfair_lock loggedOnceLock = OS_UNFAIR_LOCK_INIT;
+
+static BOOL firstTime(uint64_t kind, uint64_t detail) {
+    NSNumber *key = @((kind << 48) | (detail & 0xFFFFFFFFFFFFULL));
+    os_unfair_lock_lock(&loggedOnceLock);
+    if (!loggedOnce) loggedOnce = [NSMutableSet set];
+    BOOL first = ![loggedOnce containsObject:key];
+    if (first) [loggedOnce addObject:key];
+    os_unfair_lock_unlock(&loggedOnceLock);
+    return first;
 }
 
 // MARK: - 追蹤遊戲對 IOHID 的呼叫（設 STEAMINPUTMAC_TRACE=1 開啟）
@@ -72,16 +112,17 @@ static CFNumberRef spoofedOutputSize(void) {
     return value;
 }
 
-static BOOL keyIs(CFStringRef key, const char *name) {
-    return key && CFStringCompare(key, (__bridge CFStringRef)@(name), 0) == kCFCompareEqualTo;
+// 所有裝置的屬性查詢都會經過這裡：用常數比對，不配置任何物件
+static BOOL keyIs(CFStringRef key, CFStringRef name) {
+    return key && CFEqual(key, name);
 }
 
 static CFTypeRef fix_IOHIDDeviceGetProperty(IOHIDDeviceRef device, CFStringRef key) {
-    if (!isSteamClient && keyIs(key, kIOHIDProductKey) && isSteamVirtualGamepad(device)) {
-        fixLog(@"Product：Steam 虛擬手柄 → %@", spoofedProductName);
+    if (!isSteamClient && keyIs(key, CFSTR(kIOHIDProductKey)) && isSteamVirtualGamepad(device)) {
+        if (traceEnabled || firstTime(kLogProduct, 0)) fixLog(@"Product：Steam 虛擬手柄 → %@", spoofedProductName);
         return spoofedProductName;
     }
-    if (!isSteamClient && keyIs(key, kIOHIDMaxOutputReportSizeKey) && isSteamVirtualGamepad(device)) {
+    if (!isSteamClient && keyIs(key, CFSTR(kIOHIDMaxOutputReportSizeKey)) && isSteamVirtualGamepad(device)) {
         return spoofedOutputSize();
     }
     CFTypeRef value = IOHIDDeviceGetProperty(device, key);
@@ -102,6 +143,7 @@ static void fix_IOHIDManagerSetDeviceMatchingMultiple(IOHIDManagerRef manager, C
 // 遊戲送給 Steam 虛擬手柄的輸出（震動等）：虛擬手柄沒有輸出 report，攔下來轉給手柄
 static NSString *hexString(const uint8_t *bytes, CFIndex length) {
     NSMutableString *hex = [NSMutableString string];
+    if (!bytes) return hex;
     for (CFIndex i = 0; i < length; i++) [hex appendFormat:@"%02x", bytes[i]];
     return hex;
 }
@@ -129,12 +171,23 @@ static BOOL forwardXbox360Rumble(IOHIDReportType type, const uint8_t *report, CF
     return NO;
 }
 
+/// 未支援的格式：同樣 type、report ID、前兩個 byte 的只記第一次（開追蹤時上面已逐筆記錄）
+static void logUnsupportedReport(uint64_t kind, IOHIDReportType type, CFIndex reportID,
+                                 const uint8_t *report, CFIndex length) {
+    if (traceEnabled) return;
+    uint64_t detail = ((uint64_t)(type & 0xFF) << 24) | ((uint64_t)(reportID & 0xFF) << 16)
+        | (report && length > 0 ? (uint64_t)report[0] << 8 : 0) | (report && length > 1 ? report[1] : 0);
+    if (!firstTime(kind, detail)) return;
+    fixLog(@"%s 虛擬手柄（未支援的格式，之後同類只記這次）type=%d id=%ld %@",
+           kind == kLogSetReport ? "SetReport" : "SetReportWithCallback", type, (long)reportID, hexString(report, length));
+}
+
 static IOReturn fix_IOHIDDeviceSetReport(IOHIDDeviceRef device, IOHIDReportType type, CFIndex reportID,
                                          const uint8_t *report, CFIndex length) {
     if (!isSteamClient && isSteamVirtualGamepad(device)) {
         if (traceEnabled) fixLog(@"SetReport 虛擬手柄 type=%d id=%ld %@", type, (long)reportID, hexString(report, length));
         if (forwardXbox360Rumble(type, report, length)) return kIOReturnSuccess;
-        fixLog(@"SetReport 虛擬手柄（未支援的格式）type=%d id=%ld %@", type, (long)reportID, hexString(report, length));
+        logUnsupportedReport(kLogSetReport, type, reportID, report, length);
     }
     return IOHIDDeviceSetReport(device, type, reportID, report, length);
 }
@@ -148,15 +201,17 @@ static IOReturn fix_IOHIDDeviceSetReportWithCallback(IOHIDDeviceRef device, IOHI
             if (callback) callback(context, kIOReturnSuccess, device, type, (uint32_t)reportID, (uint8_t *)report, length);
             return kIOReturnSuccess;
         }
-        fixLog(@"SetReportWithCallback 虛擬手柄（未支援的格式）type=%d id=%ld %@", type, (long)reportID, hexString(report, length));
+        logUnsupportedReport(kLogSetReportWithCallback, type, reportID, report, length);
     }
     return IOHIDDeviceSetReportWithCallback(device, type, reportID, report, length, timeout, callback, context);
 }
 
 static IOReturn fix_IOHIDDeviceSetValue(IOHIDDeviceRef device, IOHIDElementRef element, IOHIDValueRef value) {
     if (isSteamVirtualGamepad(device)) {
-        fixLog(@"SetValue 虛擬手柄 usage=%x:%x value=%ld", IOHIDElementGetUsagePage(element),
-               IOHIDElementGetUsage(element), (long)IOHIDValueGetIntegerValue(value));
+        uint32_t page = IOHIDElementGetUsagePage(element), usage = IOHIDElementGetUsage(element);
+        if (traceEnabled || firstTime(kLogSetValue, ((uint64_t)page << 16) | (usage & 0xFFFF))) {
+            fixLog(@"SetValue 虛擬手柄 usage=%x:%x value=%ld", page, usage, (long)IOHIDValueGetIntegerValue(value));
+        }
     }
     return IOHIDDeviceSetValue(device, element, value);
 }
