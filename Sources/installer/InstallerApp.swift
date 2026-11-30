@@ -377,6 +377,8 @@ final class InstallerModel: ObservableObject {
     }
 
     func checkPermissions() {
+        // 寫入測試會在 Steam.app 裡建立檔案，安裝／移除進行中做會干擾 patch.sh 的重新簽章
+        guard !busy else { return checkSteamAccess() }
         checkedTarget = selected?.id
         appManagement = selected.map(checkAppManagement) ?? .unknown
         checkSteamAccess()
@@ -508,6 +510,7 @@ final class InstallerModel: ObservableObject {
         let script = dir?.appendingPathComponent("patch.sh") ?? Bundle.main.url(forResource: "patch", withExtension: "sh")
         guard let target = selected, let script, FileManager.default.fileExists(atPath: script.path) else {
             append("⚠️ 找不到安裝腳本，請重新下載安裝程式。")
+            notice = Notice(ok: false, detail: "找不到安裝腳本，請重新下載安裝程式。")
             return
         }
         busy = true
