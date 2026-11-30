@@ -12,6 +12,7 @@
 // 藍牙的 SetReport 是同步的且慢（數 ms 到數十 ms），遊戲又常每幀改震動值；
 // 若每次改動都排一個送出工作，佇列會越積越多，停止指令被延後、舊的震動延遲播放。
 // 所以只記下最新的值，佇列裡最多一個待送工作。停止時再補送幾次 0，避免停止指令遺失。
+// 沒在震動、也補送完停止指令時暫停重送計時器，不讓 CPU 每 40ms 被喚醒一次。
 #import <Foundation/Foundation.h>
 #import <os/lock.h>
 #import <IOKit/hid/IOHIDLib.h>
@@ -25,6 +26,7 @@ static dispatch_queue_t rumbleQueue;
 static IOHIDManagerRef manager;
 static NSMutableDictionary<NSValue *, NSNumber *> *outputDevices;   // 裝置 → RumbleKind
 static dispatch_source_t resendTimer;
+static BOOL timerRunning;   // 只在 rumbleQueue 上讀寫
 static uint16_t currentLeft, currentRight;
 static unsigned resendTick;
 static unsigned stopRepeats;   // 停止後還要補送幾次 0
@@ -126,7 +128,6 @@ static void setupOnce(void) {
         IOHIDManagerActivate(manager);
 
         resendTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, rumbleQueue);
-        dispatch_source_set_timer(resendTimer, DISPATCH_TIME_NOW, kResendIntervalMs * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(resendTimer, ^{
             if (currentLeft || currentRight) {
                 sendRumble(currentLeft, currentRight, ++resendTick % kXboxResendTicks == 0);
@@ -134,9 +135,24 @@ static void setupOnce(void) {
                 stopRepeats--;
                 sendRumble(0, 0, YES);
             }
+            if (!currentLeft && !currentRight && !stopRepeats) {
+                dispatch_suspend(resendTimer);
+                timerRunning = NO;
+            }
         });
+        // 先啟用再暫停，之後有震動才由 startResendTimer 恢復
         dispatch_activate(resendTimer);
+        dispatch_suspend(resendTimer);
     });
+}
+
+/// 在 rumbleQueue 上呼叫：從現在起一個間隔後開始重送
+static void startResendTimer(void) {
+    if (timerRunning) return;
+    dispatch_source_set_timer(resendTimer, dispatch_time(DISPATCH_TIME_NOW, kResendIntervalMs * NSEC_PER_MSEC),
+                              kResendIntervalMs * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
+    dispatch_resume(resendTimer);
+    timerRunning = YES;
 }
 
 /// 在 rumbleQueue 上套用最新的震動值（中間被蓋掉的值直接略過）
@@ -154,6 +170,7 @@ static void applyPending(void) {
     resendTick = 0;
     stopRepeats = (left || right) ? 0 : kStopRepeats;
     sendRumble(left, right, YES);  // 立即送一次；之後由計時器重送，歸零時送 0 讓手柄馬上停
+    startResendTimer();            // 震動中要重送；歸零後也要補送幾次 0
     if (!wasOn || !(left || right)) fixLog(@"震動（%s）：左 %u 右 %u", source, left, right);
 }
 
