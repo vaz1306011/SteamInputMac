@@ -114,8 +114,8 @@ install)
 uninstall)
     if is_patched; then
         check_writable
+        rm -f "$MACOS"/*.tmp.*  # 安裝中斷留下的暫存檔
         if modified_by_others; then
-            rm -f "$MACOS"/*.tmp.*
             # 只換回 Valve 啟動器，保留其他工具的修改；維持 ad-hoc 簽章（不含 hardened runtime），
             # 它們放在 LSEnvironment 的 DYLD_INSERT_LIBRARIES 才不會被清掉
             mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
@@ -125,7 +125,7 @@ uninstall)
         elif [[ -d "$BACKUP" ]]; then
             current_version="$(bundle_version "$STEAM_APP")" backup_version="$(bundle_version "$BACKUP")"
             if [[ "$current_version" != "$backup_version" ]]; then
-                echo "注意：備份的 Steam.app 版本（$backup_version）與目前的（$current_version）不同，還原後 Steam 會自動更新。"
+                echo "注意：備份的 Steam.app 版本（$backup_version）與目前的（$current_version）不同，會還原成安裝時備份的版本。"
             fi
             rm -rf "$STEAM_APP"
             ditto "$BACKUP" "$STEAM_APP"
