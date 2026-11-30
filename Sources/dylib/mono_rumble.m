@@ -15,6 +15,7 @@
 //    mono_jit_parse_options("--profile=steaminputmac")。
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>
 #import <pthread.h>
 #import <libkern/OSCacheControl.h>
 #import "rumble.h"
@@ -222,9 +223,44 @@ static void *wrappedJitInitVersion(const char *domainName, const char *runtimeVe
     return originalJitInitVersion(domainName, runtimeVersion);
 }
 
+// RTLD_SELF／RTLD_NEXT 是相對於「呼叫 dlsym 的映像檔」：在這裡直接呼叫 dlsym 會變成相對於我們的 dylib，
+// 所以改用呼叫者的位置找出它的映像檔，再照 dyld 的載入順序逐一查（RTLD_FIRST 只查該映像檔本身）。
+static void *dlsymFromCaller(const void *caller, void *handle, const char *symbol) {
+    if (handle != RTLD_SELF && handle != RTLD_NEXT) return dlsym(handle, symbol);
+    Dl_info info;
+    if (!caller || !dladdr(caller, &info)) return dlsym(handle, symbol);
+    uint32_t count = _dyld_image_count();
+    uint32_t start = count;
+    for (uint32_t i = 0; i < count; i++) {
+        if ((const void *)_dyld_get_image_header(i) == info.dli_fbase) {
+            start = handle == RTLD_SELF ? i : i + 1;
+            break;
+        }
+    }
+    if (start == count) return dlsym(handle, symbol);
+    for (uint32_t i = start; i < count; i++) {
+        // 其他執行緒剛卸載映像檔時名稱可能是 NULL，dlopen(NULL) 會拿到全域 handle，要跳過
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        void *image = dlopen(name, RTLD_LAZY | RTLD_NOLOAD | RTLD_FIRST);
+        if (!image) continue;
+        void *address = dlsym(image, symbol);
+        dlclose(image);
+        if (address) return address;
+    }
+    return NULL;
+}
+
 static void *fix_dlsym(void *handle, const char *symbol) {
-    void *result = dlsym(handle, symbol);
-    if (isSteamClient || !result || !symbol || strncmp(symbol, "mono_", 5) != 0) return result;
+    // 不需要改寫的符號（絕大多數，例如 Steam overlay 大量的 dlsym(RTLD_NEXT, …)）直接尾呼叫原本的 dlsym：
+    // 回傳位址仍是原呼叫者，RTLD_SELF／RTLD_NEXT 照原本語意解析，也不用逐一查映像檔
+    if (isSteamClient || !symbol
+        || (strcmp(symbol, "mono_add_internal_call") != 0 && strcmp(symbol, "mono_jit_init_version") != 0)) {
+        __attribute__((musttail)) return dlsym(handle, symbol);
+    }
+    const void *caller = __builtin_return_address(0);
+    void *result = dlsymFromCaller(caller, handle, symbol);
+    if (!result) return result;
     if (strcmp(symbol, "mono_add_internal_call") == 0) {
         originalAddInternalCall = result;
         return (void *)wrappedAddInternalCall;
@@ -233,12 +269,12 @@ static void *fix_dlsym(void *handle, const char *symbol) {
         // 舊版 Mono（Unity 2017 以前的 .NET 3.5 runtime，例如 Cuphead）不認得 --profile，
         // 傳進去會印 Unsupported command line option 後直接結束；它也沒有新版 profiler API
         // （舊版也有同名但用法不同的 mono_profiler_create，所以改看 set_jit_done_callback）。
-        if (!dlsym(handle, "mono_profiler_set_jit_done_callback")) {
+        if (!dlsymFromCaller(caller, handle, "mono_profiler_set_jit_done_callback")) {
             fixLog(@"InControl 轉接：舊版 Mono（沒有新版 profiler API），不載入 profiler");
             return result;
         }
         originalJitInitVersion = result;
-        jitParseOptions = dlsym(handle, "mono_jit_parse_options");
+        jitParseOptions = dlsymFromCaller(caller, handle, "mono_jit_parse_options");
         fixLog(@"InControl 轉接：偵測到 Mono，將載入 profiler");
         return (void *)wrappedJitInitVersion;
     }
