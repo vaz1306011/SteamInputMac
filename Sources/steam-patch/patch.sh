@@ -17,6 +17,22 @@ MACOS="$STEAM_APP/Contents/MacOS"
 CLIENT="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx"
 
 is_patched() { [[ -f "$MACOS/steam_osx.valve" ]]; }
+
+# 安裝後有其他工具（例如 NotProton）往 Steam.app 注入 dylib：Info.plist 的 LSEnvironment 多了
+# DYLD_INSERT_LIBRARIES，或 MacOS 裡多了備份沒有的檔案。這時整包還原會把它們的修改一起洗掉。
+# 只比對注入相關的部分，Steam 自己更新造成的其他差異仍照常從備份還原。
+plist_inserts() { plutil -extract LSEnvironment.DYLD_INSERT_LIBRARIES raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
+modified_by_others() {
+    [[ -d "$BACKUP" ]] || return 1
+    local current; current="$(plist_inserts "$STEAM_APP")"
+    [[ -n "$current" && "$current" != "$(plist_inserts "$BACKUP")" ]] && return 0
+    local file
+    for file in "$MACOS"/*; do
+        [[ "${file##*/}" == steam_osx.valve || -e "$BACKUP/Contents/MacOS/${file##*/}" ]] || return 0
+    done
+    return 1
+}
+kept_backup=0
 steam_running() { pgrep -x steam_osx >/dev/null; }
 
 # 先複製到暫存檔再 rename：直接覆寫正在被 Steam／遊戲載入的 dylib 會讓它們當掉
@@ -75,9 +91,14 @@ install)
         resign
         echo "Steam.app 已是修補狀態，已更新。"
     else
-        rm -rf "$BACKUP"
-        ditto "$STEAM_APP" "$BACKUP"
-        echo "已備份原版 Steam.app 到 $BACKUP"
+        if [[ -d "$BACKUP" ]] && codesign -dv "$MACOS/steam_osx" 2>&1 | grep -q 'Signature=adhoc'; then
+            # 目前的 Steam.app 已不是 Valve 簽章（例如之前保留了 NotProton 的修改），沿用舊備份
+            echo "沿用既有的原版 Steam.app 備份 $BACKUP"
+        else
+            rm -rf "$BACKUP"
+            ditto "$STEAM_APP" "$BACKUP"
+            echo "已備份原版 Steam.app 到 $BACKUP"
+        fi
         mv "$MACOS/steam_osx" "$MACOS/steam_osx.valve"
         install_file "$SRC_DIR/steam_osx" "$MACOS/steam_osx"
         resign
@@ -89,7 +110,14 @@ install)
 uninstall)
     if is_patched; then
         check_writable
-        if [[ -d "$BACKUP" ]]; then
+        if modified_by_others; then
+            # 只換回 Valve 啟動器，保留其他工具的修改；維持 ad-hoc 簽章（不含 hardened runtime），
+            # 它們放在 LSEnvironment 的 DYLD_INSERT_LIBRARIES 才不會被清掉
+            mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
+            codesign -f -s - "$STEAM_APP" 2>/dev/null
+            kept_backup=1
+            echo "偵測到其他工具（例如 NotProton）修改過 Steam.app，已只換回 Valve 啟動器並保留這些修改。"
+        elif [[ -d "$BACKUP" ]]; then
             rm -rf "$STEAM_APP"
             ditto "$BACKUP" "$STEAM_APP"
             echo "已從備份還原原版 Steam.app（含 Valve 簽章）。"
@@ -102,8 +130,14 @@ uninstall)
     else
         echo "Steam.app 沒有被修補。"
     fi
-    rm -rf "$DATA_DIR"
-    echo "已移除 $DATA_DIR"
+    if (( kept_backup )); then
+        # 備份是唯一能拿回 Valve 簽章原版的來源，留給使用者之後移除其他工具時用
+        find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name Steam.app.orig -exec rm -rf {} +
+        echo "已移除修正檔，原版 Steam.app 備份保留在 $BACKUP（不需要可自行刪除）"
+    else
+        rm -rf "$DATA_DIR"
+        echo "已移除 $DATA_DIR"
+    fi
     if steam_running; then echo "Steam 正在執行，重開 Steam 後才會完全停用修正。"; fi
     ;;
 status)

@@ -17,6 +17,8 @@
 - **更新**：安裝程式會顯示目前安裝的版本與 GitHub 上的最新版本；有新版時按「更新到 x.y.z」，
   會直接下載最新 Release 的 DMG 取出檔案安裝，不必重新下載安裝程式（檔案暫存在 `~/Library/Caches/SteamInputMac`）。
 - **解除安裝**：從備份還原原版 Steam.app（含 Valve 簽章），並移除所有安裝的檔案。
+  若安裝後有其他工具（例如 NotProton）往 Steam.app 注入 dylib，則只換回 Valve 啟動器，保留它們的修改，
+  原版備份留在 `~/.local/share/steaminputmac/Steam.app.orig`，日後重新安裝會沿用。
 
 自行編譯安裝程式（需要 Xcode）：
 
