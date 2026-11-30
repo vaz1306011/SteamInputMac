@@ -11,7 +11,7 @@ SIGN_ID ?= $(shell security find-identity -v -p codesigning 2>/dev/null | awk -F
 SIGN_ID := $(if $(SIGN_ID),$(SIGN_ID),-)
 
 FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m Sources/dylib/fkey_fix.m Sources/dylib/activate_fix.m Sources/dylib/ime_fix.m
-INSTALLER_RESOURCES := Sources/steam-patch/patch.sh build/steam_osx Sources/dylib/launch.sh
+INSTALLER_RESOURCES := Sources/steam-patch/patch.sh build/steam_osx Sources/dylib/launch.sh Sources/installer/AppIcon.icns
 
 all: build/gcprobe build/rumbletest installer
 
@@ -51,9 +51,18 @@ installer: build/SteamInputMacInstaller build/libSteamInputMac.dylib build/steam
 	cp $(INSTALLER_RESOURCES) build/libSteamInputMac.dylib "$(INSTALLER)/Contents/Resources/"
 	echo "$(VERSION)" > "$(INSTALLER)/Contents/Resources/VERSION"
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" "$(INSTALLER)/Contents/Info.plist"
-	-cp /Applications/Steam.app/Contents/Resources/Steam.icns "$(INSTALLER)/Contents/Resources/AppIcon.icns"
 	codesign -f -s "$(SIGN_ID)" "$(INSTALLER)"
 	@echo "已產生 $(INSTALLER)（簽章：$(SIGN_ID)）"
+
+# 由 AppIcon.svg 重新產生 AppIcon.icns（需要 rsvg-convert：brew install librsvg）；產物已進版控，CI 不必跑
+ICONSET := build/AppIcon.iconset
+icon: Sources/installer/AppIcon.svg
+	rm -rf $(ICONSET) && mkdir -p $(ICONSET)
+	for s in 16 32 128 256 512; do \
+		rsvg-convert -w $$s -h $$s $< -o $(ICONSET)/icon_$${s}x$${s}.png; \
+		rsvg-convert -w $$((s*2)) -h $$((s*2)) $< -o $(ICONSET)/icon_$${s}x$${s}@2x.png; \
+	done
+	iconutil -c icns $(ICONSET) -o Sources/installer/AppIcon.icns
 
 # 打包成 DMG（內含安裝程式與「應用程式」捷徑）
 DMG := build/SteamInputMac-$(VERSION).dmg
@@ -66,7 +75,7 @@ dmg: installer
 	rm -rf build/dmg
 	@echo "已產生 $(DMG)"
 
-.PHONY: all installer dmg run install uninstall status clean
+.PHONY: all installer icon dmg run install uninstall status clean
 run: build/gcprobe
 	./build/gcprobe --input
 
