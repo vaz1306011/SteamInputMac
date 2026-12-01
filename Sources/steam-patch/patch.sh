@@ -7,8 +7,14 @@
 # 這個腳本旁邊要有 steam_osx（wrapper）、libSteamInputMac.dylib、launch.sh。
 # STEAM_APP 可指定要修補的 Steam.app（預設 /Applications/Steam.app）。
 # SIM_VERSION 可指定這次安裝的版本號；沒給就讀腳本旁的 VERSION 檔。
+# SIM_LANG 可指定訊息語言（zh 開頭為中文，其他為英文）；沒給就跟系統語言。
 # 需要「系統設定 → 隱私權與安全性 → App 管理」授權給執行這個腳本的 app。
 set -euo pipefail
+
+lang="${SIM_LANG:-$(defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | tr -d ' ",' || true)}"
+if [[ "$lang" == zh* ]]; then ZH=1; else ZH=0; fi
+# t 中文 英文：依語言輸出其中一句
+t() { if (( ZH )); then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
 
 STEAM_APP="${STEAM_APP:-/Applications/Steam.app}"
 STEAM_APP="${STEAM_APP%/}"
@@ -64,7 +70,8 @@ launcher_unchanged() {
 # 全系統的鍵盤與滑鼠點擊都沒反應，直到 Steam 重新拿到權限。所以要重簽時 Steam 必須先結束。
 require_steam_quit() {
     if steam_running; then
-        echo "Steam 正在執行。這次要重新簽章 Steam.app 並重設權限，Steam 開著時重設會讓鍵盤與點擊卡住，請先結束 Steam 再執行一次。" >&2
+        t "Steam 正在執行。這次要重新簽章 Steam.app 並重設權限，Steam 開著時重設會讓鍵盤與點擊卡住，請先結束 Steam 再執行一次。" \
+          "Steam is running. This step re-signs Steam.app and resets its permissions, which freezes the keyboard and clicks while Steam is open. Quit Steam and run again." >&2
         exit 6
     fi
 }
@@ -79,8 +86,9 @@ install_file() {
 
 check_writable() {
     if ! touch "$STEAM_APP/Contents/.steaminputmac-test" 2>/dev/null; then
-        echo "沒有權限修改 $STEAM_APP。" >&2
-        echo "請到「系統設定 → 隱私權與安全性 → App 管理」允許這個 app，再試一次。" >&2
+        t "沒有權限修改 $STEAM_APP。" "No permission to modify $STEAM_APP." >&2
+        t "請到「系統設定 → 隱私權與安全性 → App 管理」允許這個 app，再試一次。" \
+          "Allow this app in System Settings → Privacy & Security → App Management, then try again." >&2
         exit 3
     fi
     rm -f "$STEAM_APP/Contents/.steaminputmac-test"
@@ -106,8 +114,9 @@ resign() {
     local target error
     for target in "$MACOS/steam_osx.valve" "$STEAM_APP"; do
         if ! error="$(codesign -f -s - "$target" 2>&1)"; then
-            echo "重新簽章 $target 失敗：$error" >&2
-            echo "Steam.app 可能無法開啟，請按「解除安裝」還原，或重新安裝 Steam。" >&2
+            t "重新簽章 $target 失敗：$error" "Failed to re-sign $target: $error" >&2
+            t "Steam.app 可能無法開啟，請按「解除安裝」還原，或重新安裝 Steam。" \
+              "Steam.app may not open. Uninstall to restore it, or reinstall Steam." >&2
             exit 5
         fi
     done
@@ -118,7 +127,8 @@ resign() {
 resign_bundle() {
     local error
     if ! error="$(codesign -f -s - "$STEAM_APP" 2>&1)"; then
-        echo "警告：重新簽章 Steam.app 失敗，Steam 可能無法開啟，可重新安裝 Steam 修復：$error" >&2
+        t "警告：重新簽章 Steam.app 失敗，Steam 可能無法開啟，可重新安裝 Steam 修復：$error" \
+          "Warning: failed to re-sign Steam.app. Steam may not open; reinstalling Steam fixes it: $error" >&2
     fi
     reset_steam_permissions
 }
@@ -135,7 +145,7 @@ migrate_old_install() {
         mv "$old" "$DATA_DIR"
     fi
     rm -f "$DATA_DIR/libsteaminput-fix.dylib"
-    echo "已將舊版安裝搬移到 $DATA_DIR"
+    t "已將舊版安裝搬移到 $DATA_DIR" "Moved the old installation to $DATA_DIR"
 }
 migrate_old_install
 
@@ -167,7 +177,7 @@ remove_data() {
 
 case "${1:-status}" in
 install)
-    [[ -d "$STEAM_APP" ]] || { echo "找不到 $STEAM_APP，請先安裝 Steam。" >&2; exit 4; }
+    [[ -d "$STEAM_APP" ]] || { t "找不到 $STEAM_APP，請先安裝 Steam。" "$STEAM_APP not found. Install Steam first." >&2; exit 4; }
     check_writable
     # 要重新簽章（第一次修補，或啟動器有變）時 Steam 必須先結束；只更新 dylib 則 Steam 開著也可以
     if ! is_patched || ! launcher_unchanged; then require_steam_quit; fi
@@ -176,35 +186,37 @@ install)
     install_file "$SRC_DIR/launch.sh" "$DATA_DIR/launch.sh"
     version="${SIM_VERSION:-$(cat "$SRC_DIR/VERSION" 2>/dev/null || true)}"
     if [[ -n "$version" ]]; then echo "$version" > "$DATA_DIR/VERSION"; else rm -f "$DATA_DIR/VERSION"; fi
-    echo "已安裝修正檔 ${version:-（版本不明）} 到 $DATA_DIR"
+    t "已安裝修正檔 ${version:-（版本不明）} 到 $DATA_DIR" "Installed the fix ${version:-(unknown version)} to $DATA_DIR"
 
     resigned=1
     if is_patched && launcher_unchanged; then
         resigned=0
-        echo "Steam.app 已是修補狀態，啟動器沒有變，不用重新簽章。"
+        t "Steam.app 已是修補狀態，啟動器沒有變，不用重新簽章。" "Steam.app is already patched and the launcher is unchanged; no re-signing needed."
     elif is_patched; then
         install_file "$SRC_DIR/steam_osx" "$MACOS/steam_osx"
         resign
-        echo "Steam.app 已是修補狀態，已更新啟動器。"
+        t "Steam.app 已是修補狀態，已更新啟動器。" "Steam.app is already patched; updated the launcher."
     else
         if [[ -d "$BACKUP" ]] && launcher_is_adhoc; then
             # 目前的 Steam.app 已不是 Valve 簽章（例如之前保留了 NotProton 的修改），沿用舊備份
-            echo "沿用既有的原版 Steam.app 備份 $BACKUP"
+            t "沿用既有的原版 Steam.app 備份 $BACKUP" "Reusing the existing original Steam.app backup $BACKUP"
         else
             rm -rf "$BACKUP"
             ditto "$STEAM_APP" "$BACKUP"
-            echo "已備份原版 Steam.app 到 $BACKUP"
+            t "已備份原版 Steam.app 到 $BACKUP" "Backed up the original Steam.app to $BACKUP"
         fi
         mv "$MACOS/steam_osx" "$MACOS/steam_osx.valve"
         install_file "$SRC_DIR/steam_osx" "$MACOS/steam_osx"
         resign
-        echo "已修補 Steam.app。"
+        t "已修補 Steam.app。" "Patched Steam.app."
     fi
     if (( resigned )); then
-        echo "已重設 Steam 的「輸入監控」與「輔助使用」權限；開 Steam 後若詢問，請都允許，否則藍牙手柄偵測不到、遊戲裡也不能控制。"
+        t "已重設 Steam 的「輸入監控」與「輔助使用」權限；開 Steam 後若詢問，請都允許，否則藍牙手柄偵測不到、遊戲裡也不能控制。" \
+          "Reset Steam's Input Monitoring and Accessibility permissions. Allow both when Steam asks, or Bluetooth controllers won't be detected and games can't be controlled."
     fi
-    [[ -x "$CLIENT" ]] || echo "注意：Steam 還沒下載過用戶端，請先開一次 Steam 並登入，結束後再開才會生效。"
-    if steam_running; then echo "Steam 正在執行，重開 Steam 後才會生效。"; fi
+    [[ -x "$CLIENT" ]] || t "注意：Steam 還沒下載過用戶端，請先開一次 Steam 並登入，結束後再開才會生效。" \
+        "Note: the Steam client hasn't been downloaded yet. Open Steam and sign in once; it takes effect after Steam is reopened."
+    if steam_running; then t "Steam 正在執行，重開 Steam 後才會生效。" "Steam is running; restart Steam for the change to take effect."; fi
     ;;
 uninstall)
     if is_patched; then
@@ -217,47 +229,53 @@ uninstall)
             mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
             resign_bundle
             kept_backup=1
-            echo "偵測到其他工具（例如 NotProton）修改過 Steam.app，已只換回 Valve 啟動器並保留這些修改。"
+            t "偵測到其他工具（例如 NotProton）修改過 Steam.app，已只換回 Valve 啟動器並保留這些修改。" \
+              "Steam.app was modified by another tool (e.g. NotProton); restored only the Valve launcher and kept those changes."
         elif [[ -d "$BACKUP" ]]; then
             current_version="$(bundle_version "$STEAM_APP")" backup_version="$(bundle_version "$BACKUP")"
             if [[ "$current_version" != "$backup_version" ]]; then
-                echo "注意：備份的 Steam.app 版本（$backup_version）與目前的（$current_version）不同，會還原成安裝時備份的版本。"
+                t "注意：備份的 Steam.app 版本（$backup_version）與目前的（$current_version）不同，會還原成安裝時備份的版本。" \
+                  "Note: the backed-up Steam.app version ($backup_version) differs from the current one ($current_version); restoring the version backed up at install time."
             fi
             rm -rf "$STEAM_APP"
             ditto "$BACKUP" "$STEAM_APP"
             reset_steam_permissions
-            echo "已從備份還原原版 Steam.app（含 Valve 簽章）。"
+            t "已從備份還原原版 Steam.app（含 Valve 簽章）。" "Restored the original Steam.app from backup (with Valve signature)."
         else
             # 沒有備份：手動換回 Valve 啟動器，只能用 ad-hoc 簽章
             mv -f "$MACOS/steam_osx.valve" "$MACOS/steam_osx"
             resign_bundle
-            echo "找不到備份，已手動還原 Steam.app（簽章為 ad-hoc，重新安裝 Steam 可恢復 Valve 簽章）。"
+            t "找不到備份，已手動還原 Steam.app（簽章為 ad-hoc，重新安裝 Steam 可恢復 Valve 簽章）。" \
+              "No backup found; restored Steam.app manually (ad-hoc signed; reinstall Steam to get the Valve signature back)."
         fi
     else
-        echo "Steam.app 沒有被修補。"
+        t "Steam.app 沒有被修補。" "Steam.app is not patched."
         # 之前保留下來的原版備份（Steam.app 仍是被改過的 ad-hoc 版本）不能刪
         if [[ -d "$BACKUP" ]] && launcher_is_adhoc; then kept_backup=1; fi
     fi
     # 保留的備份是唯一能拿回 Valve 簽章原版的來源，留給使用者之後移除其他工具時用
     remove_data
     if (( kept_backup )); then
-        echo "已移除修正檔，原版 Steam.app 備份保留在 $BACKUP（不需要可自行刪除）"
+        t "已移除修正檔，原版 Steam.app 備份保留在 $BACKUP（不需要可自行刪除）" \
+          "Removed the fix. The original Steam.app backup is kept at $BACKUP (delete it if you don't need it)."
     elif [[ -d "$DATA_DIR" ]]; then
-        echo "已移除修正檔，其他位置 Steam.app 的備份仍保留在 $DATA_DIR（其他位置需重新安裝才會套用修正）"
+        t "已移除修正檔，其他位置 Steam.app 的備份仍保留在 $DATA_DIR（其他位置需重新安裝才會套用修正）" \
+          "Removed the fix. Backups for Steam.app at other locations remain in $DATA_DIR (reinstall for those locations to apply the fix)."
     else
-        echo "已移除 $DATA_DIR"
+        t "已移除 $DATA_DIR" "Removed $DATA_DIR"
     fi
-    if steam_running; then echo "Steam 正在執行，重開 Steam 後才會完全停用修正。"; fi
+    if steam_running; then t "Steam 正在執行，重開 Steam 後才會完全停用修正。" "Steam is running; restart Steam to fully disable the fix."; fi
     ;;
 status)
-    if is_patched; then echo "Steam.app：已修補"; else echo "Steam.app：原版"; fi
+    if is_patched; then t "Steam.app：已修補" "Steam.app: patched"; else t "Steam.app：原版" "Steam.app: original"; fi
     if [[ -f "$DATA_DIR/libSteamInputMac.dylib" ]]; then
-        echo "修正檔：已安裝（版本 $(cat "$DATA_DIR/VERSION" 2>/dev/null || echo 不明)）"
+        installed="$(cat "$DATA_DIR/VERSION" 2>/dev/null || true)"
+        t "修正檔：已安裝（版本 ${installed:-不明}）" "Fix: installed (version ${installed:-unknown})"
     else
-        echo "修正檔：未安裝"
+        t "修正檔：未安裝" "Fix: not installed"
     fi
-    if [[ -x "$CLIENT" ]]; then echo "Steam 用戶端：已下載"; else echo "Steam 用戶端：尚未下載"; fi
+    if [[ -x "$CLIENT" ]]; then t "Steam 用戶端：已下載" "Steam client: downloaded"; else t "Steam 用戶端：尚未下載" "Steam client: not downloaded"; fi
     ;;
 *)
-    echo "用法：$0 install|uninstall|status" >&2; exit 2 ;;
+    t "用法：$0 install|uninstall|status" "Usage: $0 install|uninstall|status" >&2; exit 2 ;;
 esac
