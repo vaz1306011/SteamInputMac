@@ -12,6 +12,8 @@ SIGN_ID := $(if $(SIGN_ID),$(SIGN_ID),-)
 
 FIX_SOURCES := Sources/dylib/hid_fix.m Sources/dylib/spawn_inject.m Sources/dylib/rumble.m Sources/dylib/mono_rumble.m Sources/dylib/fkey_fix.m Sources/dylib/activate_fix.m Sources/dylib/ime_fix.m Sources/dylib/guide_fix.m
 INSTALLER_RESOURCES := Sources/steam-patch/patch.sh build/steam_osx Sources/dylib/launch.sh Sources/installer/AppIcon.icns
+# 介面語言，跟系統設定切換
+LOCALIZATIONS := $(wildcard Sources/installer/*.lproj/*.strings)
 
 all: build/gcprobe build/rumbletest installer
 
@@ -44,11 +46,12 @@ build/SteamInputMacInstaller: Sources/installer/InstallerApp.swift
 	lipo -create $@-arm64 $@-x86_64 -output $@
 
 # 圖形安裝程式：內附 dylib、wrapper 與安裝腳本，使用者不需要 Xcode
-installer: build/SteamInputMacInstaller build/libSteamInputMac.dylib build/steam_osx Sources/installer/Info.plist $(INSTALLER_RESOURCES)
+installer: build/SteamInputMacInstaller build/libSteamInputMac.dylib build/steam_osx Sources/installer/Info.plist $(INSTALLER_RESOURCES) $(LOCALIZATIONS)
 	@mkdir -p "$(INSTALLER)/Contents/MacOS" "$(INSTALLER)/Contents/Resources"
 	cp build/SteamInputMacInstaller "$(INSTALLER)/Contents/MacOS/"
 	cp Sources/installer/Info.plist "$(INSTALLER)/Contents/"
 	cp $(INSTALLER_RESOURCES) build/libSteamInputMac.dylib "$(INSTALLER)/Contents/Resources/"
+	cp -R Sources/installer/*.lproj "$(INSTALLER)/Contents/Resources/"
 	echo "$(VERSION)" > "$(INSTALLER)/Contents/Resources/VERSION"
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" "$(INSTALLER)/Contents/Info.plist"
 	codesign -f -s "$(SIGN_ID)" "$(INSTALLER)"

@@ -54,6 +54,13 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+/// 介面文字：原文為繁體中文，英文翻譯在 en.lproj/Localizable.strings。
+/// 語言跟系統設定（可在「系統設定 → 一般 → 語言與地區 → App」個別指定）
+func L(_ value: String.LocalizationValue) -> String { String(localized: value) }
+
+/// 這個 app 實際用的語言，傳給 patch.sh 讓它的訊息也一致
+let appLanguage = Bundle.main.preferredLocalizations.first ?? "en"
+
 /// 安裝程式本身內附的版本
 let bundledVersion: String = {
     if let url = Bundle.main.url(forResource: "VERSION", withExtension: nil),
@@ -121,7 +128,7 @@ func runCommand(_ path: String, _ args: [String]) async throws -> String {
             if p.terminationStatus == 0 {
                 cont.resume(returning: output)
             } else {
-                cont.resume(throwing: CommandError(message: "\((path as NSString).lastPathComponent) 失敗：\(output)"))
+                cont.resume(throwing: CommandError(message: L("\((path as NSString).lastPathComponent) 失敗：\(output)")))
             }
         }
         do { try process.run() } catch { cont.resume(throwing: error) }
@@ -134,15 +141,15 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
     let fm = FileManager.default
     let dir = Paths.downloads.appendingPathComponent(release.version)
     if payloadFiles.allSatisfy({ fm.fileExists(atPath: dir.appendingPathComponent($0).path) }) {
-        await log("使用已下載的 \(release.version)")
+        await log(L("使用已下載的 \(release.version)"))
         return dir
     }
-    guard let asset = release.dmg else { throw CommandError(message: "這個版本沒有 DMG 可下載") }
+    guard let asset = release.dmg else { throw CommandError(message: L("這個版本沒有 DMG 可下載")) }
 
-    await log("正在下載 \(asset.name)…")
+    await log(L("正在下載 \(asset.name)…"))
     let (tmp, response) = try await URLSession.shared.download(from: asset.browser_download_url)
     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-        throw CommandError(message: "下載失敗（HTTP \(http.statusCode)）")
+        throw CommandError(message: L("下載失敗（HTTP \(http.statusCode)）"))
     }
     try fm.createDirectory(at: Paths.downloads, withIntermediateDirectories: true)
     let dmg = Paths.downloads.appendingPathComponent(asset.name)
@@ -152,7 +159,7 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
 
     let mount = fm.temporaryDirectory.appendingPathComponent("SteamInputMac-\(UUID().uuidString)")
     try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-    await log("正在掛載 DMG…")
+    await log(L("正在掛載 DMG…"))
     try await runCommand("/usr/bin/hdiutil", ["attach", dmg.path, "-nobrowse", "-readonly", "-noautoopen",
                                               "-mountpoint", mount.path])
     do {
@@ -172,7 +179,7 @@ func copyPayload(from mount: URL, to dir: URL, version: String) throws {
     let apps = try fm.contentsOfDirectory(at: mount, includingPropertiesForKeys: nil).filter { $0.pathExtension == "app" }
     guard let resources = apps.map({ $0.appendingPathComponent("Contents/Resources") })
         .first(where: { fm.fileExists(atPath: $0.appendingPathComponent("patch.sh").path) }) else {
-        throw CommandError(message: "DMG 裡找不到安裝檔案")
+        throw CommandError(message: L("DMG 裡找不到安裝檔案"))
     }
 
     // 先放到暫存資料夾，全部複製成功再換上，避免留下不完整的快取
@@ -184,7 +191,7 @@ func copyPayload(from mount: URL, to dir: URL, version: String) throws {
         if fm.fileExists(atPath: src.path) {
             try fm.copyItem(at: src, to: staging.appendingPathComponent(name))
         } else if payloadFiles.contains(name) {
-            throw CommandError(message: "DMG 裡缺少 \(name)")
+            throw CommandError(message: L("DMG 裡缺少 \(name)"))
         }
     }
     try? fm.removeItem(at: dir)
@@ -326,7 +333,12 @@ var steamIsRunning: Bool {
 enum Action: String {
     case install, uninstall
 
-    var title: String { self == .install ? "安裝" : "解除安裝" }
+    var title: String { self == .install ? L("安裝") : L("解除安裝") }
+    var doneMessage: String { self == .install ? L("安裝完成") : L("解除安裝完成") }
+    func failedMessage(_ status: Int32) -> String {
+        let code = String(status)
+        return self == .install ? L("安裝失敗（代碼 \(code)）") : L("解除安裝失敗（代碼 \(code)）")
+    }
 }
 
 @MainActor
@@ -353,7 +365,7 @@ final class InstallerModel: ObservableObject {
     struct Notice {
         let ok: Bool
         let detail: String
-        var title: String { ok ? "已完成" : "操作失敗" }
+        var title: String { ok ? L("已完成") : L("操作失敗") }
         /// 失敗原因是「App 管理」沒允許
         var needsAppManagement = false
     }
@@ -476,8 +488,8 @@ final class InstallerModel: ObservableObject {
     private func installLatest(_ release: Release) {
         busy = true
         notice = nil
-        append("▶︎ 取得最新版 \(release.version)")
-        progress = "正在取得最新版 \(release.version)…"
+        append(L("▶︎ 取得最新版 \(release.version)"))
+        progress = L("正在取得最新版 \(release.version)…")
         Task {
             do {
                 let dir = try await preparePayload(for: release) {
@@ -487,7 +499,7 @@ final class InstallerModel: ObservableObject {
                 busy = false
                 run(.install, from: dir, version: release.version)
             } catch {
-                append("⚠️ 取得最新版失敗：\(error.localizedDescription)，改用安裝程式內附的 \(bundledVersion)")
+                append(L("⚠️ 取得最新版失敗：\(error.localizedDescription)，改用安裝程式內附的 \(bundledVersion)"))
                 busy = false
                 run(.install)
             }
@@ -498,10 +510,10 @@ final class InstallerModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.message = "選擇 Steam.app"
+        panel.message = L("選擇 Steam.app")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard Bundle(url: url)?.bundleIdentifier == steamBundleID else {
-            append("⚠️ \(url.lastPathComponent) 不是 Steam。")
+            append(L("⚠️ \(url.lastPathComponent) 不是 Steam。"))
             return
         }
         let install = SteamInstall(url: url)
@@ -524,16 +536,16 @@ final class InstallerModel: ObservableObject {
     private func startPatch(_ action: Action, from dir: URL?, version: String?) {
         let script = dir?.appendingPathComponent("patch.sh") ?? Bundle.main.url(forResource: "patch", withExtension: "sh")
         guard let target = selected, let script, FileManager.default.fileExists(atPath: script.path) else {
-            append("⚠️ 找不到安裝腳本，請重新下載安裝程式。")
-            notice = Notice(ok: false, detail: "找不到安裝腳本，請重新下載安裝程式。")
+            append("⚠️ " + L("找不到安裝腳本，請重新下載安裝程式。"))
+            notice = Notice(ok: false, detail: L("找不到安裝腳本，請重新下載安裝程式。"))
             return
         }
         busy = true
         notice = nil
-        append("▶︎ \(action.title)\(version.map { " \($0)" } ?? "")：\(target.url.path)")
-        progress = action == .install
-            ? "正在安裝 SteamInputMac\(version.map { " \($0)" } ?? "")…"
-            : "正在移除 SteamInputMac 並還原 Steam…"
+        let label = version.map { "\(action.title) \($0)" } ?? action.title
+        append(L("▶︎ \(label)：\(target.url.path)"))
+        progress = action == .uninstall ? L("正在移除 SteamInputMac 並還原 Steam…")
+            : version.map { L("正在安裝 SteamInputMac \($0)…") } ?? L("正在安裝 SteamInputMac…")
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -541,6 +553,7 @@ final class InstallerModel: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         env["STEAM_APP"] = target.url.path
         if let version { env["SIM_VERSION"] = version }
+        env["SIM_LANG"] = appLanguage
         process.environment = env
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -552,15 +565,15 @@ final class InstallerModel: ObservableObject {
             Task { @MainActor in
                 self.append(output.trimmingCharacters(in: .whitespacesAndNewlines))
                 if status == 0 {
-                    self.append("✅ \(action.title)完成")
-                    self.notice = Notice(ok: true, detail: action == .install ? "SteamInputMac 安裝成功。" : "SteamInputMac 已移除。")
+                    self.append("✅ " + action.doneMessage)
+                    self.notice = Notice(ok: true, detail: action == .install ? L("SteamInputMac 安裝成功。") : L("SteamInputMac 已移除。"))
                 } else {
-                    self.append("❌ \(action.title)失敗（代碼 \(status)）")
+                    self.append("❌ " + action.failedMessage(status))
                     if status == 3 { self.appManagement = .denied }
                     // patch.sh 失敗時把原因印在最後一行
-                    let reason = output.split(separator: "\n").last.map(String.init) ?? "\(action.title)失敗（代碼 \(status)）。"
+                    let reason = output.split(separator: "\n").last.map(String.init) ?? action.failedMessage(status)
                     self.notice = status == 3
-                        ? Notice(ok: false, detail: "無法寫入檔案。SteamInputMac 需要「App 管理」權限。", needsAppManagement: true)
+                        ? Notice(ok: false, detail: L("無法寫入檔案。SteamInputMac 需要「App 管理」權限。"), needsAppManagement: true)
                         : Notice(ok: false, detail: reason)
                 }
                 self.busy = false
@@ -570,8 +583,8 @@ final class InstallerModel: ObservableObject {
         do {
             try process.run()
         } catch {
-            append("❌ 無法執行安裝腳本：\(error.localizedDescription)")
-            notice = Notice(ok: false, detail: "無法執行安裝腳本。")
+            append(L("❌ 無法執行安裝腳本：\(error.localizedDescription)"))
+            notice = Notice(ok: false, detail: L("無法執行安裝腳本。"))
             busy = false
         }
     }
@@ -579,8 +592,8 @@ final class InstallerModel: ObservableObject {
     /// 結束 Steam；沒在執行就直接回傳。結束不了時顯示失敗並回傳 false
     private func quitSteam() async -> Bool {
         guard steamIsRunning else { return true }
-        append("▶︎ 結束 Steam")
-        progress = "正在結束 Steam…"
+        append(L("▶︎ 結束 Steam"))
+        progress = L("正在結束 Steam…")
         for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == steamBundleID {
             app.terminate()
         }
@@ -588,8 +601,8 @@ final class InstallerModel: ObservableObject {
             try? await Task.sleep(for: .milliseconds(500))
         }
         guard !steamIsRunning else {
-            append("❌ Steam 沒有結束")
-            notice = Notice(ok: false, detail: "Steam 沒有結束，請手動結束後再試。")
+            append(L("❌ Steam 沒有結束"))
+            notice = Notice(ok: false, detail: L("Steam 沒有結束，請手動結束後再試。"))
             return false
         }
         return true
@@ -604,17 +617,17 @@ final class InstallerModel: ObservableObject {
             defer { busy = false }
             // 授權在 Steam 下次開啟時才會重新詢問
             guard await quitSteam() else { return }
-            append("▶︎ 重設 Steam 的輸入監控與輔助使用權限")
-            progress = "正在重設控制器權限…"
+            append(L("▶︎ 重設 Steam 的輸入監控與輔助使用權限"))
+            progress = L("正在重設控制器權限…")
             do {
                 for service in ["ListenEvent", "PostEvent", "Accessibility"] {
                     try await runCommand("/usr/bin/tccutil", ["reset", service, bundleID])
                 }
-                append("✅ 已重設輸入監控與輔助使用權限")
-                notice = Notice(ok: true, detail: "控制器權限已重設，開 Steam 後請允許「輸入監控」與「輔助使用」。")
+                append(L("✅ 已重設輸入監控與輔助使用權限"))
+                notice = Notice(ok: true, detail: L("控制器權限已重設，開 Steam 後請允許「輸入監控」與「輔助使用」。"))
             } catch {
-                append("❌ 重設控制器權限失敗：\(error.localizedDescription)")
-                notice = Notice(ok: false, detail: "無法重設控制器權限。")
+                append(L("❌ 重設控制器權限失敗：\(error.localizedDescription)"))
+                notice = Notice(ok: false, detail: L("無法重設控制器權限。"))
             }
             refresh()
         }
@@ -692,7 +705,7 @@ extension ItemRow where Trailing == EmptyView {
 enum Page: String, CaseIterable, Identifiable {
     case status, log
     var id: String { rawValue }
-    var title: String { self == .status ? "狀態" : "紀錄" }
+    var title: String { self == .status ? L("狀態") : L("紀錄") }
     var icon: String { self == .status ? "checklist" : "doc.text" }
 }
 
@@ -725,24 +738,24 @@ struct StatusPage: View {
     // MARK: Steam
 
     func steamInputMacDetail(patched: Bool) -> String {
-        if !model.fixInstalled { return "尚未安裝。" }
-        let version = model.installedVersion ?? "版本不明"
-        if !patched { return "Steam 已還原，需要重新安裝。" }
-        if let new = model.updateVersion { return "已安裝 (\(version))，可更新到 \(new)。" }
+        if !model.fixInstalled { return L("尚未安裝。") }
+        let version = model.installedVersion ?? L("版本不明")
+        if !patched { return L("Steam 已還原，需要重新安裝。") }
+        if let new = model.updateVersion { return L("已安裝 (\(version))，可更新到 \(new)。") }
         // 啟動時會自動檢查一次，結果直接顯示；「檢查更新」按鈕可再查一次
         switch model.latest {
-        case .checking: return "已安裝 (\(version))，正在檢查更新…"
+        case .checking: return L("已安裝 (\(version))，正在檢查更新…")
         case .found(let r) where versionComponents(version) == nil:
             // 裝的是本機編譯版，無法比較新舊，只告知 GitHub 上的最新版
-            return "已安裝 (\(version))，GitHub 最新版為 \(r.version)。"
-        case .found: return "已安裝 (\(version))，已是最新版。"
-        case .failed(let message): return "已安裝 (\(version))，檢查更新失敗：\(message)"
+            return L("已安裝 (\(version))，GitHub 最新版為 \(r.version)。")
+        case .found: return L("已安裝 (\(version))，已是最新版。")
+        case .failed(let message): return L("已安裝 (\(version))，檢查更新失敗：\(message)")
         }
     }
 
     var steamSection: some View {
         Section("Steam") {
-            ItemRow(title: "位置", detail: model.selected?.url.path ?? "找不到 Steam。") {
+            ItemRow(title: L("位置"), detail: model.selected?.url.path ?? L("找不到 Steam。")) {
                 Menu("選擇…") {
                     ForEach(model.installs) { install in
                         Button {
@@ -775,13 +788,13 @@ struct StatusPage: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!canAct)
                 } else {
-                    Button(model.isCheckingLatest ? "檢查中…" : "檢查更新") { model.checkLatest() }
+                    Button(model.isCheckingLatest ? L("檢查中…") : L("檢查更新")) { model.checkLatest() }
                         .disabled(model.isCheckingLatest || model.busy)
                 }
             }
 
             if !model.clientDownloaded {
-                ItemRow(dot: .warning, title: "Steam 用戶端", detail: "尚未下載，請先開啟 Steam 並登入一次。")
+                ItemRow(dot: .warning, title: L("Steam 用戶端"), detail: L("尚未下載，請先開啟 Steam 並登入一次。"))
             }
         }
     }
@@ -792,8 +805,8 @@ struct StatusPage: View {
         let patched = model.selected?.isPatched ?? false
         if patched || model.fixInstalled {
             Section {
-                ItemRow(title: "全部移除",
-                        detail: "移除 SteamInputMac 並將 Steam 恢復原狀。") {
+                ItemRow(title: L("全部移除"),
+                        detail: L("移除 SteamInputMac 並將 Steam 恢復原狀。")) {
                     Button("移除") { model.run(.uninstall) }
                         .disabled(model.selected == nil || model.busy)
                 }
@@ -805,42 +818,42 @@ struct StatusPage: View {
 
     var appManagementDetail: String {
         switch model.appManagement {
-        case .granted: return "已允許。"
-        case .denied: return "未允許，無法修改 Steam。"
-        case .noFilePermission: return "沒有寫入 Steam 的檔案權限。"
-        case .unknown: return "無法確認。"
+        case .granted: return L("已允許。")
+        case .denied: return L("未允許，無法修改 Steam。")
+        case .noFilePermission: return L("沒有寫入 Steam 的檔案權限。")
+        case .unknown: return L("無法確認。")
         }
     }
 
     var accessibilityDetail: String {
         switch model.accessibility {
-        case .granted: return "已允許。"
-        case .denied: return "Steam 未允許，無法建立虛擬手柄，遊戲裡不能控制。請在系統設定中打開 Steam。"
-        case .unknown: return "尚未詢問，Steam 開啟時會詢問。"
-        case nil: return model.fullDiskAccess ? "無法讀取權限資料。" : "需要完整磁碟取用權限才能檢查。"
+        case .granted: return L("已允許。")
+        case .denied: return L("Steam 未允許，無法建立虛擬手柄，遊戲裡不能控制。請在系統設定中打開 Steam。")
+        case .unknown: return L("尚未詢問，Steam 開啟時會詢問。")
+        case nil: return model.fullDiskAccess ? L("無法讀取權限資料。") : L("需要完整磁碟取用權限才能檢查。")
         }
     }
 
     var inputMonitoringDetail: String {
         switch model.inputMonitoring {
-        case .granted: return "已允許。"
-        case .denied: return "Steam 未允許，偵測不到藍牙手柄。請在系統設定中打開 Steam。"
-        case .unknown: return "尚未詢問，Steam 連上手柄時會詢問。"
-        case nil: return model.fullDiskAccess ? "無法讀取權限資料。" : "需要完整磁碟取用權限才能檢查。"
+        case .granted: return L("已允許。")
+        case .denied: return L("Steam 未允許，偵測不到藍牙手柄。請在系統設定中打開 Steam。")
+        case .unknown: return L("尚未詢問，Steam 連上手柄時會詢問。")
+        case nil: return model.fullDiskAccess ? L("無法讀取權限資料。") : L("需要完整磁碟取用權限才能檢查。")
         }
     }
 
     @ViewBuilder var permissionsSection: some View {
         Section("SteamInputMac 的權限") {
-            ItemRow(dot: model.appManagement == .granted ? .ok : .error, title: "App 管理",
+            ItemRow(dot: model.appManagement == .granted ? .ok : .error, title: L("App 管理"),
                     detail: appManagementDetail) {
                 if model.appManagement != .granted && model.appManagement != .noFilePermission {
                     Button("打開系統設定") { NSWorkspace.shared.open(appManagementSettingsURL) }
                 }
             }
 
-            ItemRow(dot: model.fullDiskAccess ? .ok : .error, title: "完整磁碟取用",
-                    detail: model.fullDiskAccess ? "已允許。" : "未允許，無法檢查 Steam 的權限。") {
+            ItemRow(dot: model.fullDiskAccess ? .ok : .error, title: L("完整磁碟取用"),
+                    detail: model.fullDiskAccess ? L("已允許。") : L("未允許，無法檢查 Steam 的權限。")) {
                 if !model.fullDiskAccess {
                     Button("打開系統設定") { NSWorkspace.shared.open(fullDiskAccessSettingsURL) }
                 }
@@ -851,7 +864,7 @@ struct StatusPage: View {
         Section("Steam 的權限") {
             ItemRow(dot: model.inputMonitoring == .granted ? .ok : model.inputMonitoring == .denied ? .error
                         : model.inputMonitoring == .unknown ? .warning : .inactive,
-                    title: "輸入監控", detail: inputMonitoringDetail) {
+                    title: L("輸入監控"), detail: inputMonitoringDetail) {
                 if model.inputMonitoring == .denied || model.inputMonitoring == .unknown {
                     Button("打開系統設定") { NSWorkspace.shared.open(inputMonitoringSettingsURL) }
                 }
@@ -859,13 +872,13 @@ struct StatusPage: View {
 
             ItemRow(dot: model.accessibility == .granted ? .ok : model.accessibility == .denied ? .error
                         : model.accessibility == .unknown ? .warning : .inactive,
-                    title: "輔助使用", detail: accessibilityDetail) {
+                    title: L("輔助使用"), detail: accessibilityDetail) {
                 if model.accessibility == .denied || model.accessibility == .unknown {
                     Button("打開系統設定") { NSWorkspace.shared.open(accessibilitySettingsURL) }
                 }
             }
 
-            ItemRow(title: "控制器權限", detail: "清除 Steam 的控制器權限，讓 macOS 重新詢問授權。") {
+            ItemRow(title: L("控制器權限"), detail: L("清除 Steam 的控制器權限，讓 macOS 重新詢問授權。")) {
                 Button("重設") { model.resetSteamPermissions() }
                     .disabled(model.busy)
             }
@@ -879,7 +892,7 @@ struct LogPage: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                Text(model.log.isEmpty ? "執行紀錄會顯示在這裡。" : model.log)
+                Text(model.log.isEmpty ? L("執行紀錄會顯示在這裡。") : model.log)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(model.log.isEmpty ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)

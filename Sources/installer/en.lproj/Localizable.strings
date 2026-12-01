@@ -1,0 +1,100 @@
+/* 英文翻譯；key 是程式裡的繁體中文原文，%@ 對應字串插值，%lld 對應整數 */
+
+/* 下載與指令 */
+"%@ 失敗：%@" = "%1$@ failed: %2$@";
+"使用已下載的 %@" = "Using downloaded %@";
+"這個版本沒有 DMG 可下載" = "This release has no DMG to download";
+"正在下載 %@…" = "Downloading %@…";
+"下載失敗（HTTP %lld）" = "Download failed (HTTP %lld)";
+"正在掛載 DMG…" = "Mounting DMG…";
+"DMG 裡找不到安裝檔案" = "Installer files not found in the DMG";
+"DMG 裡缺少 %@" = "%@ is missing from the DMG";
+
+/* 動作 */
+"安裝" = "Install";
+"解除安裝" = "Uninstall";
+"安裝完成" = "Install complete";
+"解除安裝完成" = "Uninstall complete";
+"安裝失敗（代碼 %@）" = "Install failed (code %@)";
+"解除安裝失敗（代碼 %@）" = "Uninstall failed (code %@)";
+"已完成" = "Done";
+"操作失敗" = "Failed";
+"▶︎ 取得最新版 %@" = "▶︎ Fetching latest version %@";
+"正在取得最新版 %@…" = "Fetching latest version %@…";
+"⚠️ 取得最新版失敗：%@，改用安裝程式內附的 %@" = "⚠️ Couldn't fetch the latest version: %1$@. Using the bundled %2$@ instead";
+"選擇 Steam.app" = "Choose Steam.app";
+"⚠️ %@ 不是 Steam。" = "⚠️ %@ is not Steam.";
+"找不到安裝腳本，請重新下載安裝程式。" = "Install script not found. Please download the installer again.";
+"▶︎ %@：%@" = "▶︎ %1$@: %2$@";
+"正在移除 SteamInputMac 並還原 Steam…" = "Removing SteamInputMac and restoring Steam…";
+"正在安裝 SteamInputMac %@…" = "Installing SteamInputMac %@…";
+"正在安裝 SteamInputMac…" = "Installing SteamInputMac…";
+"SteamInputMac 安裝成功。" = "SteamInputMac was installed successfully.";
+"SteamInputMac 已移除。" = "SteamInputMac has been removed.";
+"無法寫入檔案。SteamInputMac 需要「App 管理」權限。" = "Can't write files. SteamInputMac needs the App Management permission.";
+"❌ 無法執行安裝腳本：%@" = "❌ Can't run the install script: %@";
+"無法執行安裝腳本。" = "Can't run the install script.";
+"▶︎ 結束 Steam" = "▶︎ Quitting Steam";
+"正在結束 Steam…" = "Quitting Steam…";
+"❌ Steam 沒有結束" = "❌ Steam didn't quit";
+"Steam 沒有結束，請手動結束後再試。" = "Steam didn't quit. Quit it manually and try again.";
+"▶︎ 重設 Steam 的輸入監控與輔助使用權限" = "▶︎ Resetting Steam's Input Monitoring and Accessibility permissions";
+"正在重設控制器權限…" = "Resetting controller permissions…";
+"✅ 已重設輸入監控與輔助使用權限" = "✅ Input Monitoring and Accessibility permissions reset";
+"控制器權限已重設，開 Steam 後請允許「輸入監控」與「輔助使用」。" = "Controller permissions reset. After opening Steam, allow Input Monitoring and Accessibility.";
+"❌ 重設控制器權限失敗：%@" = "❌ Failed to reset controller permissions: %@";
+"無法重設控制器權限。" = "Couldn't reset controller permissions.";
+
+/* 頁面 */
+"狀態" = "Status";
+"紀錄" = "Log";
+"重新整理" = "Refresh";
+"重新檢查狀態與權限" = "Recheck status and permissions";
+"執行紀錄會顯示在這裡。" = "Activity will appear here.";
+"顯示紀錄檔" = "Show Log File";
+"在 Finder 顯示 %@" = "Show %@ in Finder";
+"打開系統設定" = "Open System Settings";
+
+/* Steam */
+"位置" = "Location";
+"找不到 Steam。" = "Steam not found.";
+"選擇…" = "Choose…";
+"其他位置…" = "Other Location…";
+"更新" = "Update";
+"檢查中…" = "Checking…";
+"檢查更新" = "Check for Updates";
+"尚未安裝。" = "Not installed.";
+"版本不明" = "unknown version";
+"Steam 已還原，需要重新安裝。" = "Steam was restored. Reinstall to apply the fix.";
+"已安裝 (%@)，可更新到 %@。" = "Installed (%1$@). Update to %2$@ available.";
+"已安裝 (%@)，正在檢查更新…" = "Installed (%@). Checking for updates…";
+"已安裝 (%@)，GitHub 最新版為 %@。" = "Installed (%1$@). Latest on GitHub is %2$@.";
+"已安裝 (%@)，已是最新版。" = "Installed (%@). Up to date.";
+"已安裝 (%@)，檢查更新失敗：%@" = "Installed (%1$@). Update check failed: %2$@";
+"Steam 用戶端" = "Steam Client";
+"尚未下載，請先開啟 Steam 並登入一次。" = "Not downloaded yet. Open Steam and sign in once first.";
+"全部移除" = "Remove Everything";
+"移除 SteamInputMac 並將 Steam 恢復原狀。" = "Remove SteamInputMac and restore Steam to its original state.";
+"移除" = "Remove";
+
+/* 權限 */
+"SteamInputMac 的權限" = "SteamInputMac Permissions";
+"Steam 的權限" = "Steam Permissions";
+"App 管理" = "App Management";
+"完整磁碟取用" = "Full Disk Access";
+"輸入監控" = "Input Monitoring";
+"輔助使用" = "Accessibility";
+"控制器權限" = "Controller Permissions";
+"已允許。" = "Allowed.";
+"未允許，無法修改 Steam。" = "Not allowed. Can't modify Steam.";
+"沒有寫入 Steam 的檔案權限。" = "No file permission to write to Steam.";
+"無法確認。" = "Unable to determine.";
+"未允許，無法檢查 Steam 的權限。" = "Not allowed. Can't check Steam's permissions.";
+"Steam 未允許，無法建立虛擬手柄，遊戲裡不能控制。請在系統設定中打開 Steam。" = "Not allowed for Steam, so it can't create the virtual gamepad and games can't be controlled. Turn on Steam in System Settings.";
+"Steam 未允許，偵測不到藍牙手柄。請在系統設定中打開 Steam。" = "Not allowed for Steam, so Bluetooth controllers can't be detected. Turn on Steam in System Settings.";
+"尚未詢問，Steam 開啟時會詢問。" = "Not asked yet. Steam will ask when it opens.";
+"尚未詢問，Steam 連上手柄時會詢問。" = "Not asked yet. Steam will ask when a controller connects.";
+"無法讀取權限資料。" = "Unable to read permission data.";
+"需要完整磁碟取用權限才能檢查。" = "Full Disk Access is required to check.";
+"清除 Steam 的控制器權限，讓 macOS 重新詢問授權。" = "Clear Steam's controller permissions so macOS asks again.";
+"重設" = "Reset";
