@@ -30,6 +30,9 @@ so macOS asks again. Progress is shown on the 紀錄 (Log) page.
   The installer checks GitHub for the latest version every time it starts, and 檢查更新 (Check for updates) checks again.
   When GitHub has a newer version than the one bundled with the installer, 更新 (Update) is shown; it downloads the latest Release's DMG and installs the files from it,
   so you don't need to download the installer again (files are cached in `~/Library/Caches/SteamInputMac`). If GitHub can't be reached, the bundled version is used.
+- **Updating the installer itself**: when GitHub has a newer version, it is downloaded in the background and 重新啟動以更新 (Restart to Update) appears; press it to switch to the new version and reopen.
+  Releases are ad-hoc signed and every version has a different signature, so App Management and Full Disk Access must be allowed again after updating (the old grants are cleared automatically).
+  It can't update itself when run from the DMG or from a folder it can't write to; move it to Applications first. Builds you compile yourself don't update themselves.
 - **全部移除 (Remove all)** (at the bottom of the page): restores the original Steam.app (with Valve's signature) from the backup and removes everything that was installed.
   If another tool (e.g. NotProton) injected a dylib into Steam.app after installation, only the Valve launcher is swapped back and their changes are kept;
   the original backup stays at `~/.local/share/steaminputmac/Steam.app.orig` (`Steam.app.orig.<path hash>` for a Steam.app in another location)

@@ -28,6 +28,9 @@
   安裝程式每次啟動會自動檢查 GitHub 上的最新版，也可按「檢查更新」再查一次；
   GitHub 上有比安裝程式內附更新的版本時顯示「更新」，直接下載最新 Release 的 DMG 取出檔案安裝，
   不必重新下載安裝程式（檔案暫存在 `~/Library/Caches/SteamInputMac`）。連不上 GitHub 時改用內附的版本。
+- **安裝程式本身的更新**：GitHub 有新版時會在背景下載，好了會顯示「重新啟動以更新」，按下就換成新版並重新打開。
+  Release 是 ad-hoc 簽章，每版簽章都不同，更新後要重新允許「App 管理」與「完整磁碟取用」（舊的授權會自動清掉）。
+  直接從 DMG 執行或所在資料夾不能寫入時無法自動更新，請先放到「應用程式」；自行編譯的版本不會自動更新。
 - **全部移除**（頁面最下方）：從備份還原原版 Steam.app（含 Valve 簽章），並移除所有安裝的檔案。
   若安裝後有其他工具（例如 NotProton）往 Steam.app 注入 dylib，則只換回 Valve 啟動器，保留它們的修改，
   原版備份留在 `~/.local/share/steaminputmac/Steam.app.orig`（其他位置的 Steam.app 為 `Steam.app.orig.<路徑雜湊>`），

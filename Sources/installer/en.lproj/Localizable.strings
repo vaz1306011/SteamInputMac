@@ -45,6 +45,25 @@
 "❌ 重設控制器權限失敗：%@" = "❌ Failed to reset controller permissions: %@";
 "無法重設控制器權限。" = "Couldn't reset controller permissions.";
 
+/* 安裝程式自我更新 */
+"下載的安裝程式不正確" = "The downloaded installer is not valid";
+"安裝程式已更新到 %@。新版的簽章不同，請重新允許「App 管理」與「完整磁碟取用」。" = "Installer updated to %@. Its signature changed, so please allow App Management and Full Disk Access again.";
+"安裝程式已更新到 %@。" = "Installer updated to %@.";
+"▶︎ 下載安裝程式 %@" = "▶︎ Downloading installer %@";
+"✅ 安裝程式 %@ 已下載，重新啟動後更新" = "✅ Installer %@ downloaded; restart to update";
+"❌ 下載安裝程式失敗：%@" = "❌ Couldn't download the installer: %@";
+"正在更新安裝程式…" = "Updating the installer…";
+"❌ 更新安裝程式失敗：%@" = "❌ Couldn't update the installer: %@";
+"安裝程式已更新，請結束後重新打開。" = "Installer updated. Quit and open it again.";
+"正在下載安裝程式 %@…" = "Downloading installer %@…";
+"安裝程式有新版本" = "Installer Update Available";
+"%@ 已下載，重新啟動安裝程式即可更新。" = "%@ is downloaded. Restart the installer to update.";
+"重新啟動以更新" = "Restart to Update";
+"目前的位置無法自動更新到 %@。請把安裝程式放到「應用程式」再打開，或自行下載新版。" = "Can't update to %@ automatically from this location. Move the installer to Applications and reopen it, or download the new version yourself.";
+"前往下載" = "Download Page";
+"無法更新安裝程式到 %@" = "Couldn't Update Installer to %@";
+"重試" = "Retry";
+
 /* 頁面 */
 "狀態" = "Status";
 "紀錄" = "Log";

@@ -144,6 +144,16 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
         await log(L("使用已下載的 \(release.version)"))
         return dir
     }
+    try await withMountedDMG(of: release, log: log) { mount in
+        try copyPayload(from: mount, to: dir, version: release.version)
+    }
+    return dir
+}
+
+/// 下載 release 的 DMG 並掛載，body 執行完後卸載並刪除 DMG
+func withMountedDMG(of release: Release, log: @MainActor (String) -> Void,
+                    _ body: (URL) async throws -> Void) async throws {
+    let fm = FileManager.default
     guard let asset = release.dmg else { throw CommandError(message: L("這個版本沒有 DMG 可下載")) }
 
     await log(L("正在下載 \(asset.name)…"))
@@ -152,8 +162,8 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
         throw CommandError(message: L("下載失敗（HTTP \(http.statusCode)）"))
     }
     try fm.createDirectory(at: Paths.downloads, withIntermediateDirectories: true)
-    let dmg = Paths.downloads.appendingPathComponent(asset.name)
-    try? fm.removeItem(at: dmg)
+    // 修正檔與安裝程式的更新可能同時下載，檔名不能相同
+    let dmg = Paths.downloads.appendingPathComponent("\(UUID().uuidString).dmg")
     try fm.moveItem(at: tmp, to: dmg)
     defer { try? fm.removeItem(at: dmg) }
 
@@ -163,24 +173,31 @@ func preparePayload(for release: Release, log: @MainActor (String) -> Void) asyn
     try await runCommand("/usr/bin/hdiutil", ["attach", dmg.path, "-nobrowse", "-readonly", "-noautoopen",
                                               "-mountpoint", mount.path])
     do {
-        try copyPayload(from: mount, to: dir, version: release.version)
+        try await body(mount)
     } catch {
         _ = try? await runCommand("/usr/bin/hdiutil", ["detach", mount.path])
         throw error
     }
     _ = try? await runCommand("/usr/bin/hdiutil", ["detach", mount.path])
     try? fm.removeItem(at: mount)
-    return dir
+}
+
+/// 掛載的 DMG 裡的安裝程式
+func findInstallerApp(in mount: URL) throws -> URL {
+    let fm = FileManager.default
+    let apps = try fm.contentsOfDirectory(at: mount, includingPropertiesForKeys: nil).filter { $0.pathExtension == "app" }
+    guard let app = apps.first(where: {
+        fm.fileExists(atPath: $0.appendingPathComponent("Contents/Resources/patch.sh").path)
+    }) else {
+        throw CommandError(message: L("DMG 裡找不到安裝檔案"))
+    }
+    return app
 }
 
 /// 從掛載的 DMG 取出安裝程式內附的檔案到 dir
 func copyPayload(from mount: URL, to dir: URL, version: String) throws {
     let fm = FileManager.default
-    let apps = try fm.contentsOfDirectory(at: mount, includingPropertiesForKeys: nil).filter { $0.pathExtension == "app" }
-    guard let resources = apps.map({ $0.appendingPathComponent("Contents/Resources") })
-        .first(where: { fm.fileExists(atPath: $0.appendingPathComponent("patch.sh").path) }) else {
-        throw CommandError(message: L("DMG 裡找不到安裝檔案"))
-    }
+    let resources = try findInstallerApp(in: mount).appendingPathComponent("Contents/Resources")
 
     // 先放到暫存資料夾，全部複製成功再換上，避免留下不完整的快取
     let staging = Paths.downloads.appendingPathComponent(".\(version).partial")
@@ -196,6 +213,100 @@ func copyPayload(from mount: URL, to dir: URL, version: String) throws {
     }
     try? fm.removeItem(at: dir)
     try fm.moveItem(at: staging, to: dir)
+}
+
+// MARK: - 安裝程式自我更新
+
+enum SelfUpdate {
+    case idle
+    case downloading(String)
+    /// 新版 app 已下載並檢查過，重新啟動時換上
+    case ready(version: String, app: URL)
+    /// 沒辦法換掉自己（從 DMG 執行、沒有寫入權限），要使用者自行下載
+    case manual(String)
+    case failed(version: String, message: String)
+}
+
+let selfUpdatedArgument = "--self-updated"
+let permissionsResetArgument = "--permissions-reset"
+
+/// 能不能換掉正在執行的這個 app：從 DMG 執行，或被系統搬到唯讀的暫時位置（App Translocation）時不行
+var canReplaceSelf: Bool {
+    let app = Bundle.main.bundleURL
+    let fm = FileManager.default
+    return !app.path.contains("/AppTranslocation/")
+        && fm.isWritableFile(atPath: app.path)
+        && fm.isWritableFile(atPath: app.deletingLastPathComponent().path)
+}
+
+/// 下載新版安裝程式到快取資料夾，確認是同一個 app、版本正確且簽章完整
+func prepareSelfUpdate(for release: Release, log: @MainActor (String) -> Void) async throws -> URL {
+    let fm = FileManager.default
+    let dir = Paths.downloads.appendingPathComponent("installer")
+    let app = dir.appendingPathComponent("\(release.version).app")
+    if (try? await verifyInstaller(app, version: release.version)) != nil { return app }
+    try? fm.removeItem(at: dir)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    try await withMountedDMG(of: release, log: log) { mount in
+        try fm.copyItem(at: findInstallerApp(in: mount), to: app)
+    }
+    do {
+        try await verifyInstaller(app, version: release.version)
+    } catch {
+        try? fm.removeItem(at: dir)
+        throw error
+    }
+    return app
+}
+
+func verifyInstaller(_ app: URL, version: String) async throws {
+    // 不用 Bundle(url:)：它會快取同一路徑先前的內容
+    let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+    guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier,
+          info?["CFBundleShortVersionString"] as? String == version else {
+        throw CommandError(message: L("下載的安裝程式不正確"))
+    }
+    try await runCommand("/usr/bin/codesign", ["--verify", "--deep", app.path])
+}
+
+/// 把 current 換成 new；失敗時還原舊版。執行中的 app 可以改名，已載入的內容不受影響
+func replaceApp(_ current: URL, with new: URL) throws {
+    let fm = FileManager.default
+    let parent = current.deletingLastPathComponent()
+    let id = UUID().uuidString
+    let staged = parent.appendingPathComponent(".SteamInputMac-\(id).new")
+    let backup = parent.appendingPathComponent(".SteamInputMac-\(id).old")
+    defer { try? fm.removeItem(at: staged) }
+    // 先複製到同一個資料夾，之後只剩改名，不會換到一半
+    try fm.copyItem(at: new, to: staged)
+    try fm.moveItem(at: current, to: backup)
+    do {
+        try fm.moveItem(at: staged, to: current)
+    } catch {
+        try fm.moveItem(at: backup, to: current)
+        throw error
+    }
+    try? fm.removeItem(at: backup)
+}
+
+/// 目前這個 app 的簽章需求；系統權限就是綁定它
+func ownRequirement() -> Data? {
+    var code: SecStaticCode?
+    var requirement: SecRequirement?
+    var data: CFData?
+    guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess, let code,
+          SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess, let requirement,
+          SecRequirementCopyData(requirement, [], &data) == errSecSuccess else { return nil }
+    return data as Data?
+}
+
+/// 等這個程序結束後再打開 app
+func relaunchAfterExit(_ app: URL, arguments: [String]) throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", #"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; shift; exec /usr/bin/open "$@""#,
+                         "sh", String(ProcessInfo.processInfo.processIdentifier), app.path, "--args"] + arguments
+    try process.run()
 }
 
 func findSteamInstalls() -> [SteamInstall] {
@@ -359,6 +470,8 @@ final class InstallerModel: ObservableObject {
     @Published var accessibility: SteamAccess?
     @Published var installedVersion: String?
     @Published var latest: LatestState = .checking
+    /// 安裝程式本身的更新
+    @Published var selfUpdate: SelfUpdate = .idle
     /// 最近一次操作的結果，顯示在狀態頁最上面
     @Published var notice: Notice?
 
@@ -377,6 +490,12 @@ final class InstallerModel: ObservableObject {
 
     init() {
         refresh()
+        if CommandLine.arguments.contains(selfUpdatedArgument) {
+            let reset = CommandLine.arguments.contains(permissionsResetArgument)
+            notice = Notice(ok: true, detail: reset
+                ? L("安裝程式已更新到 \(bundledVersion)。新版的簽章不同，請重新允許「App 管理」與「完整磁碟取用」。")
+                : L("安裝程式已更新到 \(bundledVersion)。"))
+        }
         checkLatest()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -478,8 +597,74 @@ final class InstallerModel: ObservableObject {
                     throw CommandError(message: "HTTP \(http.statusCode)")
                 }
                 latest = .found(try JSONDecoder().decode(Release.self, from: data))
+                downloadSelfUpdate()
             } catch {
                 latest = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// GitHub 有比安裝程式本身新的版本時在背景下載，下載好後顯示「重新啟動以更新」
+    func downloadSelfUpdate() {
+        guard let release = releaseToDownload else { return }
+        switch selfUpdate {
+        case .downloading: return
+        case .ready(let version, _) where version == release.version: return
+        default: break
+        }
+        guard canReplaceSelf else {
+            selfUpdate = .manual(release.version)
+            return
+        }
+        selfUpdate = .downloading(release.version)
+        append(L("▶︎ 下載安裝程式 \(release.version)"))
+        Task {
+            do {
+                let app = try await prepareSelfUpdate(for: release) { self.append($0) }
+                selfUpdate = .ready(version: release.version, app: app)
+                append(L("✅ 安裝程式 \(release.version) 已下載，重新啟動後更新"))
+            } catch {
+                selfUpdate = .failed(version: release.version, message: error.localizedDescription)
+                append(L("❌ 下載安裝程式失敗：\(error.localizedDescription)"))
+            }
+        }
+    }
+
+    /// 換上下載好的新版安裝程式並重新啟動
+    func restartToUpdate() {
+        guard !busy, case .ready(let version, let new) = selfUpdate else { return }
+        busy = true
+        notice = nil
+        progress = L("正在更新安裝程式…")
+        Task {
+            let current = Bundle.main.bundleURL
+            let requirement = ownRequirement()
+            do {
+                // 下載後可能過了很久，換上前再確認一次
+                try await verifyInstaller(new, version: version)
+                try replaceApp(current, with: new)
+            } catch {
+                append(L("❌ 更新安裝程式失敗：\(error.localizedDescription)"))
+                selfUpdate = .failed(version: version, message: error.localizedDescription)
+                busy = false
+                return
+            }
+            try? FileManager.default.removeItem(at: new.deletingLastPathComponent())
+            var arguments = [selfUpdatedArgument]
+            // ad-hoc 簽章每版都不同，舊授權對不上新版，但系統設定裡看起來仍是打開的；清掉讓使用者重新允許
+            if let requirement, !codeSatisfies(current, requirement: requirement), let id = Bundle.main.bundleIdentifier {
+                for service in ["SystemPolicyAppBundles", "SystemPolicyAllFiles"] {
+                    _ = try? await runCommand("/usr/bin/tccutil", ["reset", service, id])
+                }
+                arguments.append(permissionsResetArgument)
+            }
+            do {
+                try relaunchAfterExit(current, arguments: arguments)
+                NSApp.terminate(nil)
+            } catch {
+                selfUpdate = .idle
+                notice = Notice(ok: true, detail: L("安裝程式已更新，請結束後重新打開。"))
+                busy = false
             }
         }
     }
@@ -728,11 +913,48 @@ struct StatusPage: View {
                 }
             }
 
+            selfUpdateSection
             steamSection
             permissionsSection
             uninstallSection
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: 安裝程式更新
+
+    @ViewBuilder var selfUpdateSection: some View {
+        switch model.selfUpdate {
+        case .idle:
+            EmptyView()
+        case .downloading(let version):
+            Section {
+                ItemRow(dot: .progress, title: L("正在下載安裝程式 \(version)…"))
+            }
+        case .ready(let version, _):
+            Section {
+                ItemRow(title: L("安裝程式有新版本"), detail: L("\(version) 已下載，重新啟動安裝程式即可更新。")) {
+                    Button("重新啟動以更新") { model.restartToUpdate() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                }
+            }
+        case .manual(let version):
+            Section {
+                ItemRow(title: L("安裝程式有新版本"),
+                        detail: L("目前的位置無法自動更新到 \(version)。請把安裝程式放到「應用程式」再打開，或自行下載新版。")) {
+                    Button("前往下載") { NSWorkspace.shared.open(releasesPageURL) }
+                }
+            }
+        case .failed(let version, let message):
+            Section {
+                ItemRow(dot: .warning, title: L("無法更新安裝程式到 \(version)"), detail: message) {
+                    Button("重試") { model.downloadSelfUpdate() }
+                        .disabled(model.busy)
+                    Button("前往下載") { NSWorkspace.shared.open(releasesPageURL) }
+                }
+            }
+        }
     }
 
     // MARK: Steam
