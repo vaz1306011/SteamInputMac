@@ -219,7 +219,8 @@ func copyPayload(from mount: URL, to dir: URL, version: String) throws {
 
 enum SelfUpdate {
     case idle
-    case downloading(String)
+    /// 自動下載時不顯示，使用者按「重試」才顯示進度
+    case downloading(version: String, visible: Bool)
     /// 新版 app 已下載並檢查過，重新啟動時換上
     case ready(version: String, app: URL)
     /// 沒辦法換掉自己（從 DMG 執行、沒有寫入權限），要使用者自行下載
@@ -604,8 +605,8 @@ final class InstallerModel: ObservableObject {
         }
     }
 
-    /// GitHub 有比安裝程式本身新的版本時在背景下載，下載好後顯示「重新啟動以更新」
-    func downloadSelfUpdate() {
+    /// GitHub 有比安裝程式本身新的版本時在背景下載，下載好後才顯示「重開並更新」
+    func downloadSelfUpdate(showProgress: Bool = false) {
         guard let release = releaseToDownload else { return }
         switch selfUpdate {
         case .downloading: return
@@ -616,13 +617,13 @@ final class InstallerModel: ObservableObject {
             selfUpdate = .manual(release.version)
             return
         }
-        selfUpdate = .downloading(release.version)
+        selfUpdate = .downloading(version: release.version, visible: showProgress)
         append(L("▶︎ 下載安裝程式 \(release.version)"))
         Task {
             do {
                 let app = try await prepareSelfUpdate(for: release) { self.append($0) }
                 selfUpdate = .ready(version: release.version, app: app)
-                append(L("✅ 安裝程式 \(release.version) 已下載，重新啟動後更新"))
+                append(L("✅ 安裝程式 \(release.version) 已下載，重開後更新"))
             } catch {
                 selfUpdate = .failed(version: release.version, message: error.localizedDescription)
                 append(L("❌ 下載安裝程式失敗：\(error.localizedDescription)"))
@@ -925,16 +926,16 @@ struct StatusPage: View {
 
     @ViewBuilder var selfUpdateSection: some View {
         switch model.selfUpdate {
-        case .idle:
+        case .idle, .downloading(_, visible: false):
             EmptyView()
-        case .downloading(let version):
+        case .downloading(let version, visible: true):
             Section {
                 ItemRow(dot: .progress, title: L("正在下載安裝程式 \(version)…"))
             }
         case .ready(let version, _):
             Section {
-                ItemRow(title: L("安裝程式有新版本"), detail: L("\(version) 已下載，重新啟動安裝程式即可更新。")) {
-                    Button("重新啟動以更新") { model.restartToUpdate() }
+                ItemRow(title: L("新版本已準備好"), detail: L("安裝程式 \(version) 已下載完成，重開後就會換成新版。")) {
+                    Button("重開並更新") { model.restartToUpdate() }
                         .buttonStyle(.borderedProminent)
                         .disabled(model.busy)
                 }
@@ -949,7 +950,7 @@ struct StatusPage: View {
         case .failed(let version, let message):
             Section {
                 ItemRow(dot: .warning, title: L("無法更新安裝程式到 \(version)"), detail: message) {
-                    Button("重試") { model.downloadSelfUpdate() }
+                    Button("重試") { model.downloadSelfUpdate(showProgress: true) }
                         .disabled(model.busy)
                     Button("前往下載") { NSWorkspace.shared.open(releasesPageURL) }
                 }
