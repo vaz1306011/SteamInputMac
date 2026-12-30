@@ -81,13 +81,23 @@ func versionComponents(_ version: String) -> [Int]? {
     return parts.map { $0! }
 }
 
-/// a 是否比 b 新；任一方不是數字版本時，只要不同就視為較新
+/// 比較新舊用：正式版「1.1.8」→ [1, 1, 8]；本機編譯版（git describe，例如 1.1.8-5-gf1df431、1.1.8-dirty）
+/// 是那個正式版之後的版本，記為 localBuild。看不懂的（例如 dev）回傳 nil
+func comparableVersion(_ version: String) -> (components: [Int], localBuild: Bool)? {
+    if let components = versionComponents(version) { return (components, false) }
+    guard let match = version.wholeMatch(of: #/(v?[0-9.]+)(-[0-9]+-g[0-9a-f]+)?(-dirty)?/#),
+          let components = versionComponents(String(match.1)) else { return nil }
+    return (components, true)
+}
+
+/// a 是否比 b 新；同一個正式版號時，本機編譯版比正式版新。任一方看不懂或兩個都是同版號的本機編譯版時無法比較，回傳 false
 func isNewer(_ a: String, than b: String) -> Bool {
-    guard var x = versionComponents(a), var y = versionComponents(b) else { return a != b }
-    let n = max(x.count, y.count)
-    x += Array(repeating: 0, count: n - x.count)
-    y += Array(repeating: 0, count: n - y.count)
-    return x.lexicographicallyPrecedes(y) == false && x != y
+    guard let a = comparableVersion(a), let b = comparableVersion(b) else { return false }
+    let n = max(a.components.count, b.components.count)
+    let x = a.components + Array(repeating: 0, count: n - a.components.count)
+    let y = b.components + Array(repeating: 0, count: n - b.components.count)
+    if x == y { return a.localBuild && !b.localBuild }
+    return y.lexicographicallyPrecedes(x)
 }
 
 struct Release: Decodable {
@@ -565,9 +575,7 @@ final class InstallerModel: ObservableObject {
     var updateRelease: Release? {
         guard fixInstalled, let r = latestRelease, versionComponents(r.version) != nil else { return nil }
         guard let installed = installedVersion else { return r }
-        // 裝的是本機編譯版（例如 1.1.3-7-g…）時無法比較，不提示更新
-        guard versionComponents(installed) != nil, isNewer(r.version, than: installed) else { return nil }
-        return r
+        return isNewer(r.version, than: installed) ? r : nil
     }
 
     /// 按「更新」會裝的版本，nil 表示沒有可更新的版本
@@ -575,7 +583,12 @@ final class InstallerModel: ObservableObject {
 
     func update() {
         // 安裝程式內附的已經是最新版（例如剛自我更新完）就直接用，不必再下載
-        if let r = updateRelease, isNewer(r.version, than: bundledVersion) { installLatest(r) } else { install() }
+        // 內附的是本機編譯版時，畫面上提示的是 GitHub 的版本，一律下載它
+        if let r = updateRelease, versionComponents(bundledVersion) == nil || isNewer(r.version, than: bundledVersion) {
+            installLatest(r)
+        } else {
+            install()
+        }
     }
 
     /// 安裝程式本身的新版正在下載或等著重開：先更新安裝程式，重開後才提示更新修正檔，避免同時出現兩個更新。
@@ -985,7 +998,7 @@ struct StatusPage: View {
         switch model.latest {
         case .checking: return L("已安裝 (\(version))，正在檢查更新…")
         case .found(let r) where versionComponents(version) == nil:
-            // 裝的是本機編譯版，無法比較新舊，只告知 GitHub 上的最新版
+            // 裝的是本機編譯版，GitHub 沒有更新的版本，只告知最新版是哪個
             return L("已安裝 (\(version))，GitHub 最新版為 \(r.version)。")
         case .found: return L("已安裝 (\(version))，已是最新版。")
         case .failed(let message): return L("已安裝 (\(version))，檢查更新失敗：\(message)")
