@@ -87,6 +87,7 @@
 "版本不明" = "unknown version";
 "Steam 已還原，需要重新安裝。" = "Steam was restored. Reinstall to apply the fix.";
 "已安裝 (%@)，可更新到 %@。" = "Installed (%1$@). Update to %2$@ available.";
+"已安裝 (%@)，重開安裝程式後可更新到 %@。" = "Installed (%1$@). Relaunch the installer to update to %2$@.";
 "已安裝 (%@)，正在檢查更新…" = "Installed (%@). Checking for updates…";
 "已安裝 (%@)，GitHub 最新版為 %@。" = "Installed (%1$@). Latest on GitHub is %2$@.";
 "已安裝 (%@)，已是最新版。" = "Installed (%@). Up to date.";

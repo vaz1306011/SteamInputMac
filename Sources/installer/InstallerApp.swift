@@ -574,7 +574,17 @@ final class InstallerModel: ObservableObject {
     var updateVersion: String? { updateRelease?.version ?? (installIsUpdate ? installVersion : nil) }
 
     func update() {
-        if let r = updateRelease { installLatest(r) } else { install() }
+        // 安裝程式內附的已經是最新版（例如剛自我更新完）就直接用，不必再下載
+        if let r = updateRelease, isNewer(r.version, than: bundledVersion) { installLatest(r) } else { install() }
+    }
+
+    /// 安裝程式本身的新版正在下載或等著重開：先更新安裝程式，重開後才提示更新修正檔，避免同時出現兩個更新。
+    /// 不能自我更新或下載失敗時為 false，修正檔照常可更新
+    var selfUpdateFirst: Bool {
+        switch selfUpdate {
+        case .downloading, .ready: return true
+        case .idle, .manual, .failed: return false
+        }
     }
 
     /// 安裝／重新安裝：GitHub 有較新版本就下載它，否則（或下載失敗時）用安裝程式內附的檔案
@@ -584,6 +594,8 @@ final class InstallerModel: ObservableObject {
 
     var isCheckingLatest: Bool {
         if case .checking = latest { return true }
+        // 安裝程式新版還在背景下載，下載好才知道要先更新哪個
+        if case .downloading = selfUpdate { return true }
         return false
     }
 
@@ -964,6 +976,10 @@ struct StatusPage: View {
         if !model.fixInstalled { return L("尚未安裝。") }
         let version = model.installedVersion ?? L("版本不明")
         if !patched { return L("Steam 已還原，需要重新安裝。") }
+        if model.isCheckingLatest { return L("已安裝 (\(version))，正在檢查更新…") }
+        if let new = model.updateVersion, model.selfUpdateFirst {
+            return L("已安裝 (\(version))，重開安裝程式後可更新到 \(new)。")
+        }
         if let new = model.updateVersion { return L("已安裝 (\(version))，可更新到 \(new)。") }
         // 啟動時會自動檢查一次，結果直接顯示；「檢查更新」按鈕可再查一次
         switch model.latest {
@@ -1006,7 +1022,7 @@ struct StatusPage: View {
                     Button("安裝") { model.install() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canAct)
-                } else if model.updateVersion != nil {
+                } else if model.updateVersion != nil && !model.selfUpdateFirst {
                     Button("更新") { model.update() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canAct)
